@@ -1,7 +1,7 @@
 import { createHash } from "crypto";
 import { db } from "./db";
 import { extractBearer, lookupApiKey } from "./auth";
-import { cacheKey, getCached, putCached } from "./cache";
+import { cacheKey, getCachedMany, putCached, JSON_HEADERS } from "./cache";
 import { pickRunner, hasRunners } from "./runners";
 
 type ClipEntry = {
@@ -62,14 +62,14 @@ export async function handleMlPredict(req: Request): Promise<Response> {
   }
 
   // Cache hit — return embedding only (image dimensions are not stored)
-  const cached = getCached(key);
+  const cached = getCachedMany([key]).get(key);
   if (cached) {
     db.run(
       `INSERT INTO requests (key_id, model, input_count, cache_hits, upstream_count, upstream_tokens, cost_usd)
        VALUES (?, ?, 1, 1, 0, 0, 0)`,
       [apiKey.id, modelName],
     );
-    return Response.json({ clip: cached.embedding });
+    return new Response(`{"clip":${cached.json}}`, { headers: JSON_HEADERS });
   }
 
   // Cache miss — forward to a runner

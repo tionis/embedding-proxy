@@ -109,20 +109,20 @@ describe("getCachedMany / putCachedMany", () => {
 
   test("returns hits only and records each hit", () => {
     putCachedMany([
-      { key: "a", model: "m", embedding: [1], tokens: 1 },
-      { key: "b", model: "m", embedding: [2], tokens: 2 },
+      { key: "a", model: "m", json: "[1]", tokens: 1 },
+      { key: "b", model: "m", json: "[2]", tokens: 2 },
     ]);
     const found = getCachedMany(["a", "missing", "b"]);
     expect([...found.keys()].sort()).toEqual(["a", "b"]);
-    expect(found.get("b")).toEqual({ embedding: [2], tokens: 2 });
+    expect(found.get("b")).toEqual({ json: "[2]", tokens: 2 });
     expect(hits("a")!.hit_count).toBe(1);
     expect(hits("a")!.last_hit).not.toBeNull();
   });
 
   test("a key repeated n times counts n hits", () => {
     putCachedMany([
-      { key: "a", model: "m", embedding: [1], tokens: 1 },
-      { key: "b", model: "m", embedding: [2], tokens: 1 },
+      { key: "a", model: "m", json: "[1]", tokens: 1 },
+      { key: "b", model: "m", json: "[2]", tokens: 1 },
     ]);
     getCachedMany(["a", "b", "a", "a"]);
     expect(hits("a")!.hit_count).toBe(3);
@@ -135,20 +135,20 @@ describe("getCachedMany / putCachedMany", () => {
   });
 
   test("handles more keys than one SQL chunk", () => {
-    const entries = Array.from({ length: 1200 }, (_, i) => ({ key: `k${i}`, model: "m", embedding: [i], tokens: 1 }));
+    const entries = Array.from({ length: 1200 }, (_, i) => ({ key: `k${i}`, model: "m", json: `[${i}]`, tokens: 1 }));
     putCachedMany(entries);
     const found = getCachedMany([...entries.map(e => e.key), "missing"]);
     expect(found.size).toBe(1200);
-    expect(found.get("k1199")!.embedding).toEqual([1199]);
+    expect(found.get("k1199")!.json).toBe("[1199]");
     const total = db.query<{ s: number }, []>("SELECT SUM(hit_count) AS s FROM embeddings_cache").get()!.s;
     expect(total).toBe(1200);
   });
 
   test("putCachedMany never overwrites an existing entry", () => {
-    putCachedMany([{ key: "a", model: "m", embedding: [1], tokens: 1 }]);
+    putCachedMany([{ key: "a", model: "m", json: "[1]", tokens: 1 }]);
     putCachedMany([
-      { key: "a", model: "m", embedding: [9], tokens: 9 },
-      { key: "b", model: "m", embedding: [2], tokens: 2 },
+      { key: "a", model: "m", json: "[9]", tokens: 9 },
+      { key: "b", model: "m", json: "[2]", tokens: 2 },
     ]);
     expect(getCached("a")).toEqual({ embedding: [1], tokens: 1 });
     expect(getCached("b")).toEqual({ embedding: [2], tokens: 2 });

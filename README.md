@@ -68,6 +68,8 @@ POST /api/v1/embeddings
 
 `input` can be a string or an array of strings. Each input is looked up in the cache independently, so a batch request may be partially served from cache.
 
+`encoding_format` may be `"float"` (the default) or `"base64"`, which returns each vector as base64-encoded little-endian float32, as in the OpenAI API. Base64 responses are about 4× smaller.
+
 **Response** — identical to the OpenAI API format.
 
 ### Immich CLIP predict (image + text)

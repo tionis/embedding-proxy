@@ -59,7 +59,9 @@ handled per-item — cached items return instantly while only misses go upstream
 
 - \`model\` (string, required) — any OpenRouter embedding model ID
 - \`input\` (string | string[], required) — one or more texts to embed
-- \`encoding_format\` (string, optional) — passed through to OpenRouter
+- \`encoding_format\` (string, optional) — \`"float"\` (default) returns arrays of numbers;
+  \`"base64"\` returns each vector as base64 of little-endian float32 (about 4× smaller).
+  Anything else is a 400.
 
 **Response (JSON)**
 
@@ -348,7 +350,7 @@ function buildOpenApiSpec(serverUrl: string) {
           properties: {
             object:    { type: "string", enum: ["embedding"] },
             index:     { type: "integer" },
-            embedding: { type: "array", items: { type: "number" } },
+            embedding: { oneOf: [{ type: "array", items: { type: "number" } }, { type: "string", description: "base64 of little-endian float32 (encoding_format: base64)" }] },
           },
           required: ["object", "index", "embedding"],
         },
@@ -688,7 +690,7 @@ function embeddingsOperation() {
             properties: {
               model:           { type: "string", example: "openai/text-embedding-3-small" },
               input:           { oneOf: [{ type: "string" }, { type: "array", items: { type: "string" } }] },
-              encoding_format: { type: "string", description: "Passed through to OpenRouter" },
+              encoding_format: { type: "string", enum: ["float", "base64"], default: "float", description: "base64 = little-endian float32 bytes, base64-encoded" },
             },
           },
         },

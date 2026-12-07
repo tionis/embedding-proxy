@@ -1,6 +1,6 @@
 import { db } from "./db";
 import { extractBearer, lookupApiKey, checkBudget } from "./auth";
-import { cacheKey, getCachedMany, putCachedMany } from "./cache";
+import { cacheKey, getCachedMany, putCachedMany, parseEncodingFormat, renderEmbedding, JSON_HEADERS } from "./cache";
 
 const OPENROUTER_URL = "https://openrouter.ai/api/v1/embeddings";
 const OPENROUTER_KEY = process.env.OPENROUTER_API_KEY ?? "";
@@ -77,8 +77,12 @@ export async function handleEmbeddings(req: Request): Promise<Response> {
   }
   if (inputs.length === 0) return jsonErr("input must not be empty", 400);
 
+  const format = parseEncodingFormat(body.encoding_format);
+  if (!format) return jsonErr('encoding_format must be "float" or "base64"', 400);
+
   // Per-input cache lookup
-  const results: { index: number; embedding: number[]; tokens: number; hit: boolean }[] = [];
+  // json: the vector's JSON array text (stored form); vector: parsed values, when at hand
+  const results: { index: number; json: string; vector?: number[]; tokens: number; hit: boolean }[] = [];
   const missIndices: number[] = [];
 
   const keys = inputs.map(input => cacheKey(model, input));
@@ -86,7 +90,7 @@ export async function handleEmbeddings(req: Request): Promise<Response> {
   for (let i = 0; i < inputs.length; i++) {
     const cached = cachedByKey.get(keys[i]);
     if (cached) {
-      results.push({ index: i, embedding: cached.embedding, tokens: cached.tokens, hit: true });
+      results.push({ index: i, json: cached.json, tokens: cached.tokens, hit: true });
     } else {
       missIndices.push(i);
     }
@@ -125,12 +129,12 @@ export async function handleEmbeddings(req: Request): Promise<Response> {
     // Distribute tokens evenly per cached entry (OpenRouter gives aggregate total)
     const tokensEach = missInputs.length > 0 ? Math.ceil(upstream_tokens / missInputs.length) : 0;
 
-    putCachedMany(missIndices.map((origIdx, j) => ({
-      key: keys[origIdx], model, embedding: upstream.embeddings[j], tokens: tokensEach,
-    })));
-    for (let j = 0; j < missIndices.length; j++) {
-      results.push({ index: missIndices[j], embedding: upstream.embeddings[j], tokens: tokensEach, hit: false });
-    }
+    const fresh = missIndices.map((origIdx, j) => ({
+      index: origIdx, json: JSON.stringify(upstream.embeddings[j]), vector: upstream.embeddings[j],
+      tokens: tokensEach, hit: false,
+    }));
+    putCachedMany(fresh.map(r => ({ key: keys[r.index], model, json: r.json, tokens: r.tokens })));
+    results.push(...fresh);
   }
 
   results.sort((a, b) => a.index - b.index);
@@ -151,19 +155,15 @@ export async function handleEmbeddings(req: Request): Promise<Response> {
 
   const totalTokens = results.reduce((s, r) => s + r.tokens, 0);
 
-  return Response.json({
-    object: "list",
-    data: results.map(r => ({
-      object: "embedding",
-      index: r.index,
-      embedding: r.embedding,
-    })),
-    model,
-    usage: {
-      prompt_tokens: totalTokens,
-      total_tokens: totalTokens,
-    },
-  });
+  // Built as a string so cached vectors are spliced in without being re-serialised.
+  const data = results.map(r =>
+    `{"object":"embedding","index":${r.index},"embedding":${renderEmbedding(r.json, format, r.vector)}}`
+  );
+  return new Response(
+    `{"object":"list","data":[${data.join(",")}],"model":${JSON.stringify(model)},` +
+    `"usage":{"prompt_tokens":${totalTokens},"total_tokens":${totalTokens}}}`,
+    { headers: JSON_HEADERS },
+  );
 }
 
 function jsonErr(message: string, status: number): Response {
