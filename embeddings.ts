@@ -244,7 +244,14 @@ export async function handleEmbeddings(req: Request): Promise<Response> {
   return new Response(
     `{"object":"list","data":[${data.join(",")}],"model":${JSON.stringify(requestedModel)},` +
     `"usage":{"prompt_tokens":${totalTokens},"total_tokens":${totalTokens}}}`,
-    { headers: JSON_HEADERS },
+    {
+      headers: {
+        ...JSON_HEADERS,
+        // Inputs served without an upstream call by this request, and those that needed one.
+        "X-Cache-Hits": String(inputs.length - fetched.size),
+        "X-Cache-Misses": String(fetched.size),
+      },
+    },
   );
 }
 

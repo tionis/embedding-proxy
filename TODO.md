@@ -19,7 +19,7 @@ Backend error handling and API review (2026-12-07). One commit per item or group
 - [x] Share one upstream call between concurrent requests for the same input (single-flight)
 - [x] Support `dimensions` (forwarded upstream, part of the cache key)
 - [x] Canonicalise bare OpenAI model names to `openai/…`, reading legacy cache entries under the bare name
-- [ ] `X-Cache-Hits` / `X-Cache-Misses` response headers (exposed to CORS)
+- [x] `X-Cache-Hits` / `X-Cache-Misses` response headers (exposed to CORS)
 
 ## Cache API
 

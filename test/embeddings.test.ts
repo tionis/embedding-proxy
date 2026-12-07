@@ -575,3 +575,17 @@ describe("dimensions and model aliases", () => {
     expect(calls).toHaveLength(0);
   });
 });
+
+describe("cache headers", () => {
+  test("report hits and misses for the request", async () => {
+    const { raw } = insertKey("t");
+    putCached(cacheKey("m", "cached"), "m", [1], 1);
+    globalThis.fetch = (async (_u: string, init: RequestInit) => {
+      const input = JSON.parse(init.body as string).input as string[];
+      return Response.json({ data: input.map((_, index) => ({ index, embedding: [2] })), usage: {} });
+    }) as unknown as typeof fetch;
+    const res = await handleEmbeddings(embReq(raw, { model: "m", input: ["cached", "new", "new", "other"] }));
+    expect(res.headers.get("x-cache-hits")).toBe("2");   // "cached" + the repeat of "new"
+    expect(res.headers.get("x-cache-misses")).toBe("2"); // "new" and "other"
+  });
+});
