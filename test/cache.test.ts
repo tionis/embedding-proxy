@@ -1,5 +1,5 @@
 import { describe, test, expect, beforeEach } from "bun:test";
-import { cacheKey, getCached, putCached } from "../cache";
+import { cacheKey, getCached, putCached, getCachedMany, putCachedMany } from "../cache";
 import { db } from "../db";
 import { resetDb } from "./setup";
 
@@ -94,5 +94,63 @@ describe("getCached / putCached", () => {
     const result = getCached(key);
     expect(result!.embedding).toHaveLength(1536);
     expect(result!.embedding[100]).toBeCloseTo(0.1, 4);
+  });
+});
+
+// ── getCachedMany / putCachedMany ─────────────────────────────────────────────
+
+describe("getCachedMany / putCachedMany", () => {
+  beforeEach(resetDb);
+
+  const hits = (key: string) =>
+    db.query<{ hit_count: number; last_hit: string | null }, [string]>(
+      "SELECT hit_count, last_hit FROM embeddings_cache WHERE cache_key = ?"
+    ).get(key);
+
+  test("returns hits only and records each hit", () => {
+    putCachedMany([
+      { key: "a", model: "m", embedding: [1], tokens: 1 },
+      { key: "b", model: "m", embedding: [2], tokens: 2 },
+    ]);
+    const found = getCachedMany(["a", "missing", "b"]);
+    expect([...found.keys()].sort()).toEqual(["a", "b"]);
+    expect(found.get("b")).toEqual({ embedding: [2], tokens: 2 });
+    expect(hits("a")!.hit_count).toBe(1);
+    expect(hits("a")!.last_hit).not.toBeNull();
+  });
+
+  test("a key repeated n times counts n hits", () => {
+    putCachedMany([
+      { key: "a", model: "m", embedding: [1], tokens: 1 },
+      { key: "b", model: "m", embedding: [2], tokens: 1 },
+    ]);
+    getCachedMany(["a", "b", "a", "a"]);
+    expect(hits("a")!.hit_count).toBe(3);
+    expect(hits("b")!.hit_count).toBe(1);
+  });
+
+  test("handles empty input", () => {
+    expect(getCachedMany([]).size).toBe(0);
+    putCachedMany([]);
+  });
+
+  test("handles more keys than one SQL chunk", () => {
+    const entries = Array.from({ length: 1200 }, (_, i) => ({ key: `k${i}`, model: "m", embedding: [i], tokens: 1 }));
+    putCachedMany(entries);
+    const found = getCachedMany([...entries.map(e => e.key), "missing"]);
+    expect(found.size).toBe(1200);
+    expect(found.get("k1199")!.embedding).toEqual([1199]);
+    const total = db.query<{ s: number }, []>("SELECT SUM(hit_count) AS s FROM embeddings_cache").get()!.s;
+    expect(total).toBe(1200);
+  });
+
+  test("putCachedMany never overwrites an existing entry", () => {
+    putCachedMany([{ key: "a", model: "m", embedding: [1], tokens: 1 }]);
+    putCachedMany([
+      { key: "a", model: "m", embedding: [9], tokens: 9 },
+      { key: "b", model: "m", embedding: [2], tokens: 2 },
+    ]);
+    expect(getCached("a")).toEqual({ embedding: [1], tokens: 1 });
+    expect(getCached("b")).toEqual({ embedding: [2], tokens: 2 });
   });
 });

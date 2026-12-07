@@ -1,6 +1,6 @@
 import { db } from "./db";
 import { extractBearer, lookupApiKey, checkBudget } from "./auth";
-import { cacheKey, getCached, putCached } from "./cache";
+import { cacheKey, getCachedMany, putCachedMany } from "./cache";
 
 const OPENROUTER_URL = "https://openrouter.ai/api/v1/embeddings";
 const OPENROUTER_KEY = process.env.OPENROUTER_API_KEY ?? "";
@@ -81,9 +81,10 @@ export async function handleEmbeddings(req: Request): Promise<Response> {
   const results: { index: number; embedding: number[]; tokens: number; hit: boolean }[] = [];
   const missIndices: number[] = [];
 
+  const keys = inputs.map(input => cacheKey(model, input));
+  const cachedByKey = getCachedMany(keys);
   for (let i = 0; i < inputs.length; i++) {
-    const key = cacheKey(model, inputs[i]);
-    const cached = getCached(key);
+    const cached = cachedByKey.get(keys[i]);
     if (cached) {
       results.push({ index: i, embedding: cached.embedding, tokens: cached.tokens, hit: true });
     } else {
@@ -124,10 +125,11 @@ export async function handleEmbeddings(req: Request): Promise<Response> {
     // Distribute tokens evenly per cached entry (OpenRouter gives aggregate total)
     const tokensEach = missInputs.length > 0 ? Math.ceil(upstream_tokens / missInputs.length) : 0;
 
+    putCachedMany(missIndices.map((origIdx, j) => ({
+      key: keys[origIdx], model, embedding: upstream.embeddings[j], tokens: tokensEach,
+    })));
     for (let j = 0; j < missIndices.length; j++) {
-      const origIdx = missIndices[j];
-      putCached(cacheKey(model, inputs[origIdx]), model, upstream.embeddings[j], tokensEach);
-      results.push({ index: origIdx, embedding: upstream.embeddings[j], tokens: tokensEach, hit: false });
+      results.push({ index: missIndices[j], embedding: upstream.embeddings[j], tokens: tokensEach, hit: false });
     }
   }
 

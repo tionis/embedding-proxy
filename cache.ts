@@ -6,27 +6,73 @@ export function cacheKey(model: string, input: string): string {
   return createHash("sha256").update(model + "\x00" + input).digest("hex");
 }
 
-export function getCached(key: string): { embedding: number[]; tokens: number } | null {
-  const row = db.query<{ embedding: string; tokens: number }, [string]>(
-    "SELECT embedding, tokens FROM embeddings_cache WHERE cache_key = ?"
-  ).get(key);
-  if (!row) return null;
+export type CachedEmbedding = { embedding: number[]; tokens: number };
 
-  // Bump hit stats async (fire-and-forget)
-  db.run(
-    "UPDATE embeddings_cache SET hit_count = hit_count + 1, last_hit = datetime('now') WHERE cache_key = ?",
-    [key]
+// Keeps each IN (...) list well under SQLite's bound-parameter limit.
+const CHUNK = 500;
+
+/**
+ * Look up many cache keys at once and record the hits, in one transaction.
+ * A key listed n times counts as n hits, as if it were looked up n times.
+ */
+export function getCachedMany(keys: string[]): Map<string, CachedEmbedding> {
+  const found = new Map<string, CachedEmbedding>();
+  const occurrences = new Map<string, number>();
+  for (const k of keys) occurrences.set(k, (occurrences.get(k) ?? 0) + 1);
+  const unique = [...occurrences.keys()];
+  if (unique.length === 0) return found;
+
+  db.transaction(() => {
+    for (let i = 0; i < unique.length; i += CHUNK) {
+      const chunk = unique.slice(i, i + CHUNK);
+      const rows = db.query<{ cache_key: string; embedding: string; tokens: number }, string[]>(
+        `SELECT cache_key, embedding, tokens FROM embeddings_cache
+         WHERE cache_key IN (${chunk.map(() => "?").join(", ")})`
+      ).all(...chunk);
+      for (const r of rows) found.set(r.cache_key, { embedding: JSON.parse(r.embedding), tokens: r.tokens });
+    }
+
+    // One UPDATE per distinct repeat count (almost always just n = 1).
+    const byCount = new Map<number, string[]>();
+    for (const k of found.keys()) {
+      const n = occurrences.get(k)!;
+      byCount.set(n, [...(byCount.get(n) ?? []), k]);
+    }
+    for (const [n, hitKeys] of byCount) {
+      for (let i = 0; i < hitKeys.length; i += CHUNK) {
+        const chunk = hitKeys.slice(i, i + CHUNK);
+        db.run(
+          `UPDATE embeddings_cache SET hit_count = hit_count + ?, last_hit = datetime('now')
+           WHERE cache_key IN (${chunk.map(() => "?").join(", ")})`,
+          [n, ...chunk]
+        );
+      }
+    }
+  })();
+
+  return found;
+}
+
+export function getCached(key: string): CachedEmbedding | null {
+  return getCachedMany([key]).get(key) ?? null;
+}
+
+export type CacheEntry = { key: string; model: string; embedding: number[]; tokens: number };
+
+/** Insert many entries in one transaction; existing keys are left untouched. */
+export function putCachedMany(entries: CacheEntry[]): void {
+  const insert = db.prepare(
+    `INSERT INTO embeddings_cache (cache_key, model, embedding, tokens)
+     VALUES (?, ?, ?, ?)
+     ON CONFLICT(cache_key) DO NOTHING`
   );
-  return { embedding: JSON.parse(row.embedding), tokens: row.tokens };
+  db.transaction(() => {
+    for (const e of entries) insert.run(e.key, e.model, JSON.stringify(e.embedding), e.tokens);
+  })();
 }
 
 export function putCached(key: string, model: string, embedding: number[], tokens: number): void {
-  db.run(
-    `INSERT INTO embeddings_cache (cache_key, model, embedding, tokens)
-     VALUES (?, ?, ?, ?)
-     ON CONFLICT(cache_key) DO NOTHING`,
-    [key, model, JSON.stringify(embedding), tokens]
-  );
+  putCachedMany([{ key, model, embedding, tokens }]);
 }
 
 export async function handleCacheLookup(req: Request): Promise<Response> {
