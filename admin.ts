@@ -2,6 +2,7 @@ import { upstreamConfigured } from "./upstream";
 import { runnerStatus } from "./runners";
 import { db } from "./db";
 import { generateKey, hashKey } from "./auth";
+import { createHash, timingSafeEqual } from "crypto";
 
 const ADMIN_KEY = process.env.ADMIN_KEY ?? "";
 
@@ -12,10 +13,13 @@ function json(body: unknown, status = 200): Response {
   });
 }
 
+const ADMIN_DIGEST = createHash("sha256").update(`Bearer ${ADMIN_KEY}`).digest();
+
+/** Compares digests in constant time, so response timing reveals nothing about the key. */
 function checkAdmin(req: Request): boolean {
   if (!ADMIN_KEY) return false;
   const auth = req.headers.get("authorization") ?? "";
-  return auth === `Bearer ${ADMIN_KEY}`;
+  return timingSafeEqual(createHash("sha256").update(auth).digest(), ADMIN_DIGEST);
 }
 
 // --- Token CRUD ---

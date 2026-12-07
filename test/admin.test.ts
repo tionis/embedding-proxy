@@ -30,6 +30,13 @@ describe("admin auth", () => {
     expect(res.status).toBe(401);
   });
 
+  test("rejects keys that only share a prefix with the real one", async () => {
+    for (const key of ["test-admin", "test-admin-key-and-more", ""]) {
+      const res = await handleAdmin(req("GET", "/admin/stats", undefined, key), "/admin/stats");
+      expect(res.status).toBe(401);
+    }
+  });
+
   test("accepts request with correct key", async () => {
     const res = await handleAdmin(req("GET", "/admin/stats"), "/admin/stats");
     expect(res.status).toBe(200);
