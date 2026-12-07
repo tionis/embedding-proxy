@@ -45,8 +45,8 @@ Backend error handling and API review (2026-12-07). One commit per item or group
 - [x] Running usage and cache totals so the dashboard and budget checks don't scan whole tables
 - [x] Dashboard redesign: health in the top bar, daily cached/fetched chart, per-key pages, per-model cache deletion, no blanking on refresh
 - [x] `/health` endpoint (database reachable) and a container `HEALTHCHECK`, so a broken `:latest` is noticed
-- [ ] Pin the Bun version in the Dockerfile and CI; consider versioned image tags
-- [ ] Bump GitHub Actions to versions that don't run on the deprecated Node 20
+- [x] Pin the Bun version in the Dockerfile and CI; versioned image tags (`v1.2.3` → `1.2.3`, `1.2`, `1`)
+- [x] Bump GitHub Actions to versions that don't run on the deprecated Node 20
 - [ ] Budget overshoot: parallel requests all pass the check before any of them is logged; reserve an estimate per in-flight upstream call
 - [x] Old deployment leftovers: `HTTP-Referer` named the old Sprites host (now `OPENROUTER_APP_URL`), `start.sh` removed
 - [x] Constant-time admin key comparison; run the container as a non-root user
