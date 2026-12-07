@@ -666,11 +666,11 @@ const vectors = resp.data.map(d => d.embedding);</code></pre>
   </div>
   <div class="endpoint">
     <div><span class="method patch">PATCH</span><span class="path">/admin/tokens/:id</span></div>
-    <div class="desc">Update token — any of <span class="inline-code">name</span>, <span class="inline-code">enabled</span>, <span class="inline-code">budget_usd</span> (null = unlimited)</div>
+    <div class="desc">Update token — any of <span class="inline-code">name</span>, <span class="inline-code">enabled</span>, <span class="inline-code">budget_usd</span> (null = unlimited). 409 for managed keys.</div>
   </div>
   <div class="endpoint">
     <div><span class="method del">DELETE</span><span class="path">/admin/tokens/:id</span></div>
-    <div class="desc">Delete token and all its request history</div>
+    <div class="desc">Delete token and all its request history. 409 for managed keys.</div>
   </div>
   <div class="endpoint">
     <div><span class="method get">GET</span><span class="path">/admin/cache</span></div>

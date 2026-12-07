@@ -24,7 +24,8 @@ runners. Results are cached in SQLite so identical inputs never hit upstream twi
 
 ## Authentication
 
-All embedding and CLIP endpoints require a Bearer token created via the admin panel:
+All embedding and CLIP endpoints require a Bearer token created via the admin panel
+(or declared by SHA-256 hash in the server's \`MANAGED_KEYS_FILE\`):
 
 \`\`\`
 Authorization: Bearer emb_<token>
@@ -246,7 +247,8 @@ Global usage stats and cache summary.
 
 ### GET /admin/tokens
 
-List all API keys with per-token usage stats.
+List all API keys with per-token usage stats. Each token has \`managed\`: \`1\` if it
+is declared in the server's \`MANAGED_KEYS_FILE\` (read-only here), \`0\` otherwise.
 
 ### POST /admin/tokens
 
@@ -279,10 +281,11 @@ Update a token. Any combination of fields:
 \`\`\`
 
 Set \`budget_usd\` to \`null\` for unlimited. Set \`enabled\` to \`0\` to disable.
+Returns \`409\` for a managed key.
 
 ### DELETE /admin/tokens/:id
 
-Delete a token and all its request history (cascades).
+Delete a token and all its request history (cascades). Returns \`409\` for a managed key.
 
 ### GET /admin/cache
 
@@ -383,9 +386,10 @@ function buildOpenApiSpec(serverUrl: string) {
             key_prefix: { type: "string" },
             enabled:    { type: "integer", enum: [0, 1] },
             budget_usd: { type: ["number", "null"], description: "null = unlimited" },
+            managed:    { type: "integer", enum: [0, 1], description: "1 = declared in MANAGED_KEYS_FILE; read-only via the admin API" },
             created_at: { type: "string", format: "date-time" },
           },
-          required: ["id", "name", "key_prefix", "enabled", "budget_usd", "created_at"],
+          required: ["id", "name", "key_prefix", "enabled", "budget_usd", "managed", "created_at"],
         },
         Error: {
           type: "object",
@@ -558,13 +562,13 @@ function buildOpenApiSpec(serverUrl: string) {
               },
             },
           },
-          responses: { "200": { description: "Updated token" }, "401": { description: "Unauthorized" }, "404": { description: "Not found" } },
+          responses: { "200": { description: "Updated token" }, "401": { description: "Unauthorized" }, "404": { description: "Not found" }, "409": { description: "Key is managed by MANAGED_KEYS_FILE" } },
         },
         delete: {
           summary: "Delete a token and its request history",
           tags: ["Admin"],
           security: [{ adminAuth: [] }],
-          responses: { "200": { description: "Deleted" }, "401": { description: "Unauthorized" }, "404": { description: "Not found" } },
+          responses: { "200": { description: "Deleted" }, "401": { description: "Unauthorized" }, "404": { description: "Not found" }, "409": { description: "Key is managed by MANAGED_KEYS_FILE" } },
         },
       },
       "/admin/cache": {

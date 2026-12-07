@@ -40,6 +40,7 @@ Server starts on port `8080` by default. Open `http://localhost:8080/` for the a
 | `IMMICH_ML_HEALTH_INTERVAL` | No | `30` | Seconds between runner `/ping` health checks |
 | `PORT` | No | `8080` | Port to listen on |
 | `DB_PATH` | No | `./data.db` | Path to the SQLite database file |
+| `MANAGED_KEYS_FILE` | No | — | JSON file of API keys declared by SHA-256 hash, reconciled on startup (see [Managed keys](#managed-keys)) |
 
 ## API
 
@@ -122,8 +123,8 @@ All admin endpoints require `Authorization: Bearer <ADMIN_KEY>`.
 | `GET` | `/admin/tokens` | List all API keys with usage stats |
 | `POST` | `/admin/tokens` | Create a new API key |
 | `GET` | `/admin/tokens/:id` | Get a key with per-model breakdown |
-| `PATCH` | `/admin/tokens/:id` | Update name, enabled status, or budget |
-| `DELETE` | `/admin/tokens/:id` | Delete a key (cascades request history) |
+| `PATCH` | `/admin/tokens/:id` | Update name, enabled status, or budget (`409` for managed keys) |
+| `DELETE` | `/admin/tokens/:id` | Delete a key (cascades request history; `409` for managed keys) |
 | `GET` | `/admin/cache` | Cache stats by model |
 | `DELETE` | `/admin/cache` | Flush the entire embedding cache |
 
@@ -137,6 +138,36 @@ curl -X POST http://localhost:8080/admin/tokens \
 ```
 
 `budget_usd` is optional. Omit it for an unlimited key. The raw key is only returned once at creation time.
+
+## Managed keys
+
+For deployments driven by configuration management (Ansible etc.), API keys can be declared in a file instead of being minted through the admin API. Set `MANAGED_KEYS_FILE` to the path of a JSON array:
+
+```json
+[
+  { "name": "vulcan",   "key_sha256": "9f86d081884c7d659a2feaa0c55ad015a3bf4f1b2b0b822cd15d6c15b0f00a08", "budget_usd": 5.0 },
+  { "name": "notebook", "key_sha256": "60303ae22b998861bce3b28f33eec1be758a213c86c93c076dbe9f558c11c752" }
+]
+```
+
+| Field | Type | Description |
+|---|---|---|
+| `name` | string, required | Unique, non-empty. Identifies the key across restarts. |
+| `key_sha256` | string, required | SHA-256 of the full bearer token (e.g. `emb_…`), as 64 lowercase hex characters. The proxy never sees the plaintext. |
+| `budget_usd` | number or null, optional | Spend limit in USD; omit or `null` for unlimited. |
+
+Compute a hash with `printf %s "$KEY" | sha256sum`, or in Ansible with `key | trim | hash('sha256')`. Any string works as the key; the `emb_` prefix is only a convention.
+
+On every startup the file is reconciled against the database, matching keys by `name`:
+
+- a new name is inserted as an enabled managed key (its prefix is shown as `managed:<first 8 hex chars>`);
+- an existing managed key gets the file's hash and budget and is re-enabled. Changing the hash rotates the key while keeping its history;
+- a managed key whose name has left the file is **disabled, never deleted**, so its request history stays;
+- keys created through the dashboard or admin API are never touched. A file entry whose name or hash collides with one of them is logged and skipped.
+
+The file is validated strictly: invalid JSON, unknown fields, a malformed hash, a negative budget, or a duplicate name or hash makes the proxy log the problem and exit non-zero instead of running with a stale key set. An empty array is valid and disables every managed key. Restart the proxy after changing the file.
+
+Managed keys appear in the admin API with `"managed": 1` and are read-only: `PATCH` and `DELETE` on them return `409 Conflict`, and the dashboard shows no edit controls for them.
 
 ## How caching works
 
@@ -157,7 +188,7 @@ If an API key has a `budget_usd` set, the proxy tracks cumulative upstream spend
 
 SQLite database with three tables:
 
-- **`api_keys`** — hashed key, name, enabled flag, optional USD budget
+- **`api_keys`** — hashed key, name, enabled flag, optional USD budget, `managed` flag (declared in `MANAGED_KEYS_FILE`)
 - **`requests`** — one row per API call: input count, cache hits, upstream tokens, cost in USD
 - **`embeddings_cache`** — the actual cached vectors as JSON blobs, with hit counters
 
