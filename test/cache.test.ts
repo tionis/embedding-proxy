@@ -61,7 +61,7 @@ describe("getCached / putCached", () => {
     getCached(key);
 
     const row = db.query<{ hit_count: number }, [string]>(
-      "SELECT hit_count FROM embeddings_cache WHERE cache_key = ?",
+      "SELECT hit_count FROM cache_hits WHERE cache_key = ?",
     ).get(key);
     expect(row!.hit_count).toBe(3);
   });
@@ -104,7 +104,7 @@ describe("getCachedMany / putCachedMany", () => {
 
   const hits = (key: string) =>
     db.query<{ hit_count: number; last_hit: string | null }, [string]>(
-      "SELECT hit_count, last_hit FROM embeddings_cache WHERE cache_key = ?"
+      "SELECT hit_count, last_hit FROM cache_hits WHERE cache_key = ?"
     ).get(key);
 
   test("returns hits only and records each hit", () => {
@@ -140,7 +140,7 @@ describe("getCachedMany / putCachedMany", () => {
     const found = getCachedMany([...entries.map(e => e.key), "missing"]);
     expect(found.size).toBe(1200);
     expect(found.get("k1199")!.json).toBe("[1199]");
-    const total = db.query<{ s: number }, []>("SELECT SUM(hit_count) AS s FROM embeddings_cache").get()!.s;
+    const total = db.query<{ s: number }, []>("SELECT SUM(hit_count) AS s FROM cache_hits").get()!.s;
     expect(total).toBe(1200);
   });
 

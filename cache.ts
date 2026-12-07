@@ -55,21 +55,17 @@ export function getCachedMany(keys: string[]): Map<string, CachedEmbedding> {
       for (const r of rows) found.set(r.cache_key, { json: r.embedding, tokens: r.tokens });
     }
 
-    // One UPDATE per distinct repeat count (almost always just n = 1).
-    const byCount = new Map<number, string[]>();
-    for (const k of found.keys()) {
-      const n = occurrences.get(k)!;
-      byCount.set(n, [...(byCount.get(n) ?? []), k]);
-    }
-    for (const [n, hitKeys] of byCount) {
-      for (let i = 0; i < hitKeys.length; i += CHUNK) {
-        const chunk = hitKeys.slice(i, i + CHUNK);
-        db.run(
-          `UPDATE embeddings_cache SET hit_count = hit_count + ?, last_hit = datetime('now')
-           WHERE cache_key IN (${chunk.map(() => "?").join(", ")})`,
-          [n, ...chunk]
-        );
-      }
+    const hitKeys = [...found.keys()];
+    for (let i = 0; i < hitKeys.length; i += CHUNK) {
+      const chunk = hitKeys.slice(i, i + CHUNK);
+      db.run(
+        `INSERT INTO cache_hits (cache_key, hit_count, last_hit)
+         VALUES ${chunk.map(() => "(?, ?, datetime('now'))").join(", ")}
+         ON CONFLICT(cache_key) DO UPDATE SET
+           hit_count = hit_count + excluded.hit_count,
+           last_hit  = excluded.last_hit`,
+        chunk.flatMap(k => [k, occurrences.get(k)!])
+      );
     }
   })();
 

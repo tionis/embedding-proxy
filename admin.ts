@@ -123,15 +123,16 @@ function cacheStats() {
   const totals = db.query<{
     total_entries: number; total_hits: number; total_tokens: number;
   }, []>(`
-    SELECT COUNT(*)                  AS total_entries,
-           COALESCE(SUM(hit_count),0) AS total_hits,
-           COALESCE(SUM(tokens), 0)   AS total_tokens
-    FROM embeddings_cache
+    SELECT COUNT(*)                      AS total_entries,
+           COALESCE(SUM(h.hit_count), 0) AS total_hits,
+           COALESCE(SUM(c.tokens), 0)    AS total_tokens
+    FROM embeddings_cache c LEFT JOIN cache_hits h USING (cache_key)
   `).get()!;
 
   const byModel = db.query<{ model: string; entries: number; hits: number }, []>(`
-    SELECT model, COUNT(*) AS entries, COALESCE(SUM(hit_count),0) AS hits
-    FROM embeddings_cache GROUP BY model ORDER BY entries DESC
+    SELECT c.model, COUNT(*) AS entries, COALESCE(SUM(h.hit_count), 0) AS hits
+    FROM embeddings_cache c LEFT JOIN cache_hits h USING (cache_key)
+    GROUP BY c.model ORDER BY entries DESC
   `).all();
 
   return { ...totals, by_model: byModel };
@@ -201,8 +202,11 @@ export async function handleAdmin(req: Request, path: string): Promise<Response>
   }
 
   if (method === "DELETE" && path === "/admin/cache") {
-    const result = db.run("DELETE FROM embeddings_cache");
-    return json({ deleted: result.changes });
+    const deleted = db.transaction(() => {
+      db.run("DELETE FROM cache_hits");
+      return db.run("DELETE FROM embeddings_cache").changes;
+    })();
+    return json({ deleted });
   }
 
   if (method === "GET" && path === "/admin/tokens") {

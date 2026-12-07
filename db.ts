@@ -53,8 +53,6 @@ db.run(`
   )
 `);
 
-migrate(db);
-
 db.run("CREATE INDEX IF NOT EXISTS idx_requests_key_id ON requests(key_id)");
 db.run("CREATE INDEX IF NOT EXISTS idx_requests_model   ON requests(model)");
 
@@ -64,11 +62,13 @@ db.run(`
     model      TEXT    NOT NULL,
     embedding  BLOB    NOT NULL,
     tokens     INTEGER NOT NULL DEFAULT 0,
-    hit_count  INTEGER NOT NULL DEFAULT 0,
+    hit_count  INTEGER NOT NULL DEFAULT 0,   -- unused since cache_hits; kept so old DBs need no rewrite
     created_at TEXT    NOT NULL DEFAULT (datetime('now')),
-    last_hit   TEXT
+    last_hit   TEXT                          -- unused since cache_hits
   )
 `);
+
+migrate(db);
 
 /**
  * Additive, data-preserving migrations for databases created by older versions.
@@ -78,6 +78,29 @@ export function migrate(target: Database) {
   const cols = target.query<{ name: string }, []>("PRAGMA table_info(api_keys)").all();
   if (cols.length > 0 && !cols.some(c => c.name === "managed")) {
     target.run("ALTER TABLE api_keys ADD COLUMN managed INTEGER NOT NULL DEFAULT 0");
+  }
+
+  // Hit statistics live in their own small table: updating them in
+  // embeddings_cache rewrote each ~30 KB row (vector included) on every hit.
+  const hasHits = target.query("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'cache_hits'").get();
+  if (!hasHits) {
+    target.transaction(() => {
+      target.run(`
+        CREATE TABLE cache_hits (
+          cache_key TEXT    PRIMARY KEY,
+          hit_count INTEGER NOT NULL,
+          last_hit  TEXT    NOT NULL
+        ) WITHOUT ROWID
+      `);
+      const hasCache = target.query("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'embeddings_cache'").get();
+      if (hasCache) {
+        target.run(`
+          INSERT INTO cache_hits (cache_key, hit_count, last_hit)
+          SELECT cache_key, hit_count, COALESCE(last_hit, created_at)
+          FROM embeddings_cache WHERE hit_count > 0
+        `);
+      }
+    })();
   }
 }
 

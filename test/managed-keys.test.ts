@@ -41,6 +41,26 @@ describe("migrate", () => {
     expect(old.query("SELECT name, managed FROM api_keys").all()).toEqual([{ name: "legacy", managed: 0 }]);
   });
 
+  test("moves hit statistics into cache_hits, preserving counts", () => {
+    const old = new Database(":memory:");
+    old.run(`CREATE TABLE embeddings_cache (
+      cache_key TEXT PRIMARY KEY, model TEXT NOT NULL, embedding BLOB NOT NULL,
+      tokens INTEGER NOT NULL DEFAULT 0, hit_count INTEGER NOT NULL DEFAULT 0,
+      created_at TEXT NOT NULL DEFAULT (datetime('now')), last_hit TEXT)`);
+    old.run(`INSERT INTO embeddings_cache (cache_key, model, embedding, hit_count, created_at, last_hit) VALUES
+      ('hit', 'm', '[1]', 4, '2026-01-01 00:00:00', '2026-02-01 00:00:00'),
+      ('nolast', 'm', '[2]', 2, '2026-01-01 00:00:00', NULL),
+      ('cold', 'm', '[3]', 0, '2026-01-01 00:00:00', NULL)`);
+
+    migrate(old);
+    migrate(old); // idempotent: no duplicate copy
+
+    expect(old.query("SELECT * FROM cache_hits ORDER BY cache_key").all()).toEqual([
+      { cache_key: "hit", hit_count: 4, last_hit: "2026-02-01 00:00:00" },
+      { cache_key: "nolast", hit_count: 2, last_hit: "2026-01-01 00:00:00" },
+    ]);
+  });
+
   test("the live schema has the managed column", () => {
     const cols = db.query<{ name: string }, []>("PRAGMA table_info(api_keys)").all().map(c => c.name);
     expect(cols).toContain("managed");

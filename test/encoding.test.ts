@@ -139,7 +139,7 @@ describe("/v1/cache/lookup", () => {
       misses: ["missing"],
     });
     const { hit_count } = db.query<{ hit_count: number }, [string]>(
-      "SELECT hit_count FROM embeddings_cache WHERE cache_key = ?"
+      "SELECT hit_count FROM cache_hits WHERE cache_key = ?"
     ).get(k1)!;
     expect(hit_count).toBe(2);
   });

@@ -231,12 +231,11 @@ describe("GET /admin/cache", () => {
   });
 
   test("returns cache stats grouped by model", async () => {
-    db.run("INSERT INTO embeddings_cache (cache_key, model, embedding, tokens, hit_count) VALUES ('k1','m1','[]',10,5)");
-    db.run("INSERT INTO embeddings_cache (cache_key, model, embedding, tokens, hit_count) VALUES ('k2','m1','[]',10,3)");
-    db.run("INSERT INTO embeddings_cache (cache_key, model, embedding, tokens, hit_count) VALUES ('k3','m2','[]',20,1)");
+    db.run("INSERT INTO embeddings_cache (cache_key, model, embedding, tokens) VALUES ('k1','m1','[]',10), ('k2','m1','[]',10), ('k3','m2','[]',20), ('k4','m2','[]',0)");
+    db.run("INSERT INTO cache_hits (cache_key, hit_count, last_hit) VALUES ('k1',5,'x'), ('k2',3,'x'), ('k3',1,'x')");
 
     const body = await json(await handleAdmin(req("GET", "/admin/cache"), "/admin/cache"));
-    expect(body.total_entries).toBe(3);
+    expect(body.total_entries).toBe(4);
     expect(body.total_hits).toBe(9);
     expect(body.by_model).toHaveLength(2);
     const m1 = body.by_model.find((m: any) => m.model === "m1");
@@ -258,6 +257,7 @@ describe("DELETE /admin/cache", () => {
 
     const after = await json(await handleAdmin(req("GET", "/admin/cache"), "/admin/cache"));
     expect(after.total_entries).toBe(0);
+    expect(db.query("SELECT COUNT(*) AS n FROM cache_hits").get()).toEqual({ n: 0 });
   });
 
   test("returns deleted=0 on an already-empty cache", async () => {
