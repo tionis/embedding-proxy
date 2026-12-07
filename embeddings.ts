@@ -1,56 +1,13 @@
 import { db } from "./db";
 import { apiError } from "./errors";
 import { extractBearer, lookupApiKey, checkBudget } from "./auth";
+import { fetchEmbeddings, upstreamConfigured, UpstreamError, type UpstreamResult } from "./upstream";
 import { cacheKey, getCachedMany, putCachedMany, parseEncodingFormat, renderEmbedding, JSON_HEADERS } from "./cache";
-
-const OPENROUTER_URL = "https://openrouter.ai/api/v1/embeddings";
-const OPENROUTER_KEY = process.env.OPENROUTER_API_KEY ?? "";
 
 function normalizeInput(input: unknown): string[] {
   if (typeof input === "string") return [input];
   if (Array.isArray(input)) return input.map(String);
   throw new Error("input must be a string or array of strings");
-}
-
-type UpstreamResult = {
-  embeddings: number[][];
-  tokens: number;
-  cost_usd: number;
-};
-
-async function fetchFromUpstream(model: string, inputs: string[]): Promise<UpstreamResult> {
-  const res = await fetch(OPENROUTER_URL, {
-    method: "POST",
-    headers: {
-      "Content-Type": "application/json",
-      "Authorization": `Bearer ${OPENROUTER_KEY}`,
-      "HTTP-Referer": "https://embeddings-nuj.sprites.app",
-    },
-    body: JSON.stringify({ model, input: inputs }),
-  });
-
-  if (!res.ok) {
-    const text = await res.text();
-    throw new Error(`OpenRouter ${res.status}: ${text}`);
-  }
-
-  // OpenRouter reports cost in the response body under usage.cost (in USD)
-  // and also as the x-openrouter-cost header.
-  const headerCost = parseFloat(res.headers.get("x-openrouter-cost") ?? "0") || 0;
-
-  const body = await res.json() as {
-    data: { embedding: number[]; index: number }[];
-    usage: { prompt_tokens: number; total_tokens: number; cost?: number };
-  };
-
-  const cost_usd = body.usage?.cost ?? headerCost;
-  const tokens = body.usage?.total_tokens ?? 0;
-  if (!Array.isArray(body.data)) {
-    throw new Error(`Unexpected response shape: ${JSON.stringify(body)}`);
-  }
-  const sorted = [...body.data].sort((a, b) => a.index - b.index);
-
-  return { embeddings: sorted.map(d => d.embedding), tokens, cost_usd };
 }
 
 export async function handleEmbeddings(req: Request): Promise<Response> {
@@ -116,14 +73,15 @@ export async function handleEmbeddings(req: Request): Promise<Response> {
   let cost_usd = 0;
 
   if (missIndices.length > 0) {
-    if (!OPENROUTER_KEY) return apiError(503, "No OPENROUTER_API_KEY configured");
+    if (!upstreamConfigured()) return apiError(503, "No OPENROUTER_API_KEY configured");
 
     const missInputs = missIndices.map(i => inputs[i]);
     let upstream: UpstreamResult;
     try {
-      upstream = await fetchFromUpstream(model, missInputs);
-    } catch (e: any) {
-      return apiError(502, `Upstream error: ${e.message}`);
+      upstream = await fetchEmbeddings(model, missInputs);
+    } catch (e) {
+      if (!(e instanceof UpstreamError)) throw e;
+      return apiError(e.status, `Upstream error: ${e.message}`);
     }
 
     upstream_tokens = upstream.tokens;
