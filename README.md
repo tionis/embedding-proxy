@@ -53,7 +53,7 @@ All endpoints except the admin API require an API key issued via the admin panel
 Authorization: Bearer emb_<key>
 ```
 
-The full reference is served by the proxy itself at `/docs.md` (Markdown) and `/openapi.json` (OpenAPI 3.1).
+The full reference is served by the proxy itself at `/docs.md` (Markdown) and `/openapi.json` (OpenAPI 3.1). Neither needs a key, and neither does `GET /health`, which answers `200 {"status":"ok"}` while the server is up and its database answers a query, and `503` otherwise.
 
 ### Errors
 

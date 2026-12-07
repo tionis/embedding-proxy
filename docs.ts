@@ -356,6 +356,18 @@ function buildOpenApiSpec(serverUrl: string) {
           responses: { "200": { description: "{ deleted: N }" }, "400": { description: "keys missing or invalid" }, "401": { description: "Unauthorized" } },
         },
       },
+      "/health": {
+        get: {
+          summary: "Liveness check",
+          description: "200 while the server is up and its database answers; 503 otherwise. No authentication.",
+          tags: ["Meta"],
+          security: [],
+          responses: {
+            "200": { description: "{ status: \"ok\" }", content: { "application/json": {} } },
+            "503": { description: "{ status: \"error\" }: the database is unavailable", content: { "application/json": {} } },
+          },
+        },
+      },
       "/docs.md": {
         get: {
           summary: "LLM-friendly markdown API reference",

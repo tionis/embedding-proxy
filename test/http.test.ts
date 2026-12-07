@@ -66,8 +66,31 @@ describe("API reference", () => {
   test("/openapi.json lists every route", async () => {
     const { handleOpenApi } = await import("../docs");
     const spec = await handleOpenApi(new Request("http://x/openapi.json")).json() as { paths: Record<string, unknown> };
-    for (const p of ["/v1/embeddings", "/v1/cache/lookup", "/v1/cache/check", "/ml/predict", "/admin/cache/delete"]) {
+    for (const p of ["/v1/embeddings", "/v1/cache/lookup", "/v1/cache/check", "/ml/predict", "/admin/cache/delete", "/health"]) {
       expect(Object.keys(spec.paths)).toContain(p);
+    }
+  });
+});
+
+describe("/health", () => {
+  test("answers ok while the database is reachable", async () => {
+    const { handleHealth } = await import("../health");
+    const res = handleHealth();
+    expect(res.status).toBe(200);
+    expect(await res.json()).toEqual({ status: "ok" });
+  });
+
+  test("answers 503 when the database fails", async () => {
+    const { handleHealth } = await import("../health");
+    const { db } = await import("../db");
+    const original = db.query;
+    db.query = (() => { throw new Error("disk I/O error"); }) as typeof db.query;
+    try {
+      const res = handleHealth();
+      expect(res.status).toBe(503);
+      expect((await res.json() as { status: string }).status).toBe("error");
+    } finally {
+      db.query = original;
     }
   });
 });

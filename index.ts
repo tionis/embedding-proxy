@@ -8,6 +8,7 @@ import { applyManagedKeysFile } from "./managed-keys";
 import { guard, preflight, internalErrorResponse, withCors } from "./http";
 import { openaiInternalError } from "./errors";
 import { installShutdown } from "./shutdown";
+import { handleHealth } from "./health";
 import { db } from "./db";
 import dashboard from "./dashboard.html";
 
@@ -60,6 +61,9 @@ const server = Bun.serve({
 
     // Immich ML predict proxy (image/text CLIP, via immich-machine-learning runners)
     "/ml/predict": { POST: guard(handleMlPredict), OPTIONS: preflight },
+
+    // Liveness, for container health checks
+    "/health": { GET: () => handleHealth() },
 
     // API reference
     "/docs.md":      { GET: () => handleDocs() },
