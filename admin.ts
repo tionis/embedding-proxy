@@ -24,18 +24,19 @@ function listTokens() {
     budget_usd: number | null; managed: number; created_at: string;
     total_requests: number; total_inputs: number;
     cache_hits: number; upstream_count: number;
-    upstream_tokens: number; total_cost_usd: number;
+    upstream_tokens: number; total_cost_usd: number; last_request: string | null;
   }, []>(`
     SELECT
       k.id, k.name, k.key_prefix, k.enabled, k.budget_usd, k.managed, k.created_at,
-      COUNT(r.id)                        AS total_requests,
-      COALESCE(SUM(r.input_count), 0)    AS total_inputs,
-      COALESCE(SUM(r.cache_hits), 0)     AS cache_hits,
-      COALESCE(SUM(r.upstream_count), 0) AS upstream_count,
-      COALESCE(SUM(r.upstream_tokens),0) AS upstream_tokens,
-      COALESCE(SUM(r.cost_usd), 0)       AS total_cost_usd
+      COALESCE(SUM(u.requests), 0)        AS total_requests,
+      COALESCE(SUM(u.inputs), 0)          AS total_inputs,
+      COALESCE(SUM(u.cache_hits), 0)      AS cache_hits,
+      COALESCE(SUM(u.upstream_count), 0)  AS upstream_count,
+      COALESCE(SUM(u.upstream_tokens), 0) AS upstream_tokens,
+      COALESCE(SUM(u.cost_usd), 0)        AS total_cost_usd,
+      MAX(u.last_request)                 AS last_request
     FROM api_keys k
-    LEFT JOIN requests r ON r.key_id = k.id
+    LEFT JOIN usage_daily u ON u.key_id = k.id
     GROUP BY k.id
     ORDER BY k.created_at DESC
   `).all();
@@ -57,15 +58,15 @@ function getToken(id: number) {
     first_request: string | null; last_request: string | null;
   }, [number]>(`
     SELECT
-      COUNT(*)                           AS total_requests,
-      COALESCE(SUM(input_count), 0)      AS total_inputs,
+      COALESCE(SUM(requests), 0)         AS total_requests,
+      COALESCE(SUM(inputs), 0)           AS total_inputs,
       COALESCE(SUM(cache_hits), 0)       AS cache_hits,
       COALESCE(SUM(upstream_count), 0)   AS upstream_count,
       COALESCE(SUM(upstream_tokens), 0)  AS upstream_tokens,
       COALESCE(SUM(cost_usd), 0)         AS total_cost_usd,
-      MIN(created_at)                    AS first_request,
-      MAX(created_at)                    AS last_request
-    FROM requests WHERE key_id = ?
+      MIN(first_request)                 AS first_request,
+      MAX(last_request)                  AS last_request
+    FROM usage_daily WHERE key_id = ?
   `).get(id)!;
 
   const byModel = db.query<{
@@ -74,12 +75,12 @@ function getToken(id: number) {
   }, [number]>(`
     SELECT
       model,
-      COUNT(*)                          AS requests,
-      COALESCE(SUM(input_count), 0)     AS total_inputs,
-      COALESCE(SUM(cache_hits), 0)      AS cache_hits,
-      COALESCE(SUM(upstream_count), 0)  AS upstream_count,
-      COALESCE(SUM(cost_usd), 0)        AS cost_usd
-    FROM requests WHERE key_id = ? GROUP BY model ORDER BY requests DESC
+      SUM(requests)                     AS requests,
+      SUM(inputs)                       AS total_inputs,
+      SUM(cache_hits)                   AS cache_hits,
+      SUM(upstream_count)               AS upstream_count,
+      SUM(cost_usd)                     AS cost_usd
+    FROM usage_daily WHERE key_id = ? GROUP BY model ORDER BY requests DESC
   `).all(id);
 
   return { ...key, stats, by_model: byModel };
@@ -117,22 +118,25 @@ function deleteToken(id: number) {
   db.run("DELETE FROM api_keys WHERE id = ?", [id]);
 }
 
+/** Rows a DELETE removed. `.changes` would also count rows the summary triggers touched. */
+function deleteCount(sql: string, params: string[] = []): number {
+  return db.query<[number], string[]>(`${sql} RETURNING 1`).values(...params).length;
+}
+
 // --- Cache stats ---
 
 function cacheStats() {
   const totals = db.query<{
     total_entries: number; total_hits: number; total_tokens: number;
   }, []>(`
-    SELECT COUNT(*)                      AS total_entries,
-           COALESCE(SUM(h.hit_count), 0) AS total_hits,
-           COALESCE(SUM(c.tokens), 0)    AS total_tokens
-    FROM embeddings_cache c LEFT JOIN cache_hits h USING (cache_key)
+    SELECT COALESCE(SUM(entries), 0) AS total_entries,
+           COALESCE(SUM(hits), 0)    AS total_hits,
+           COALESCE(SUM(tokens), 0)  AS total_tokens
+    FROM cache_stats
   `).get()!;
 
   const byModel = db.query<{ model: string; entries: number; hits: number }, []>(`
-    SELECT c.model, COUNT(*) AS entries, COALESCE(SUM(h.hit_count), 0) AS hits
-    FROM embeddings_cache c LEFT JOIN cache_hits h USING (cache_key)
-    GROUP BY c.model ORDER BY entries DESC
+    SELECT model, entries, hits FROM cache_stats ORDER BY entries DESC
   `).all();
 
   return { ...totals, by_model: byModel };
@@ -147,13 +151,13 @@ function globalStats() {
     upstream_tokens: number; total_cost_usd: number;
   }, []>(`
     SELECT
-      COUNT(*)                          AS total_requests,
-      COALESCE(SUM(input_count), 0)     AS total_inputs,
+      COALESCE(SUM(requests), 0)        AS total_requests,
+      COALESCE(SUM(inputs), 0)          AS total_inputs,
       COALESCE(SUM(cache_hits), 0)      AS cache_hits,
       COALESCE(SUM(upstream_count), 0)  AS upstream_count,
       COALESCE(SUM(upstream_tokens), 0) AS upstream_tokens,
       COALESCE(SUM(cost_usd), 0)        AS total_cost_usd
-    FROM requests
+    FROM usage_daily
   `).get()!;
 
   const daily = db.query<{
@@ -161,13 +165,13 @@ function globalStats() {
     cache_hits: number; upstream_count: number; cost_usd: number;
   }, []>(`
     SELECT
-      date(created_at)                  AS date,
-      COUNT(*)                          AS requests,
-      COALESCE(SUM(input_count), 0)     AS total_inputs,
-      COALESCE(SUM(cache_hits), 0)      AS cache_hits,
-      COALESCE(SUM(upstream_count), 0)  AS upstream_count,
-      COALESCE(SUM(cost_usd), 0)        AS cost_usd
-    FROM requests GROUP BY date(created_at) ORDER BY date DESC LIMIT 30
+      day                               AS date,
+      SUM(requests)                     AS requests,
+      SUM(inputs)                       AS total_inputs,
+      SUM(cache_hits)                   AS cache_hits,
+      SUM(upstream_count)               AS upstream_count,
+      SUM(cost_usd)                     AS cost_usd
+    FROM usage_daily GROUP BY day ORDER BY day DESC LIMIT 30
   `).all();
 
   const byModel = db.query<{
@@ -176,11 +180,11 @@ function globalStats() {
   }, []>(`
     SELECT
       model,
-      COALESCE(SUM(input_count), 0)    AS total_inputs,
-      COALESCE(SUM(cache_hits), 0)     AS cache_hits,
-      COALESCE(SUM(upstream_count), 0) AS upstream_count,
-      COALESCE(SUM(cost_usd), 0)       AS cost_usd
-    FROM requests GROUP BY model ORDER BY total_inputs DESC
+      SUM(inputs)                      AS total_inputs,
+      SUM(cache_hits)                  AS cache_hits,
+      SUM(upstream_count)              AS upstream_count,
+      SUM(cost_usd)                    AS cost_usd
+    FROM usage_daily GROUP BY model ORDER BY total_inputs DESC
   `).all();
 
   return { ...totals, daily, by_model: byModel };
@@ -207,10 +211,10 @@ export async function handleAdmin(req: Request, path: string): Promise<Response>
     const deleted = db.transaction(() => {
       if (model === null) {
         db.run("DELETE FROM cache_hits");
-        return db.run("DELETE FROM embeddings_cache").changes;
+        return deleteCount("DELETE FROM embeddings_cache");
       }
       db.run("DELETE FROM cache_hits WHERE cache_key IN (SELECT cache_key FROM embeddings_cache WHERE model = ?)", [model]);
-      return db.run("DELETE FROM embeddings_cache WHERE model = ?", [model]).changes;
+      return deleteCount("DELETE FROM embeddings_cache WHERE model = ?", [model]);
     })();
     return json({ deleted });
   }
@@ -227,7 +231,7 @@ export async function handleAdmin(req: Request, path: string): Promise<Response>
         const chunk = keys.slice(i, i + 500) as string[];
         const marks = chunk.map(() => "?").join(", ");
         db.run(`DELETE FROM cache_hits WHERE cache_key IN (${marks})`, chunk);
-        n += db.run(`DELETE FROM embeddings_cache WHERE cache_key IN (${marks})`, chunk).changes;
+        n += deleteCount(`DELETE FROM embeddings_cache WHERE cache_key IN (${marks})`, chunk);
       }
       return n;
     })();

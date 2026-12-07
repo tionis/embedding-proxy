@@ -257,12 +257,13 @@ If an API key has a `budget_usd` set, the proxy tracks cumulative upstream spend
 
 ## Data model
 
-SQLite database with four tables:
+SQLite database with these tables:
 
 - **`api_keys`** — hashed key, name, enabled flag, optional USD budget, `managed` flag (declared in `MANAGED_KEYS_FILE`)
 - **`requests`** — one row per API call: input count, cache hits, upstream tokens, cost in USD
 - **`embeddings_cache`** — the actual cached vectors, as compact JSON text
 - **`cache_hits`** — hit count and last-hit time per cache entry, kept apart so counting a hit doesn't rewrite the vector's row
+- **`usage_daily`** and **`cache_stats`** — running totals per key, model and day, and per cached model. SQLite triggers update them on every write; the dashboard and budget checks read them instead of scanning `requests` and `embeddings_cache`, so they stay instant as those grow
 
 ## Docker
 

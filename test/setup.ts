@@ -10,4 +10,6 @@ export function resetDb() {
   db.run("DELETE FROM embeddings_cache");
   db.run("DELETE FROM cache_hits");
   db.run("DELETE FROM api_keys");
+  db.run("DELETE FROM usage_daily");
+  db.run("DELETE FROM cache_stats");
 }

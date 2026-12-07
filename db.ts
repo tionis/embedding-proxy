@@ -102,6 +102,124 @@ export function migrate(target: Database) {
       }
     })();
   }
+
+  migrateSummaries(target);
+}
+
+/**
+ * Running totals the dashboard and budget checks read instead of scanning
+ * requests and embeddings_cache, which grow without bound. Triggers keep them
+ * in step with every write, whichever code path makes it.
+ */
+function migrateSummaries(target: Database) {
+  const exists = (name: string) =>
+    !!target.query("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = ?").get(name);
+
+  if (!exists("usage_daily")) {
+    target.transaction(() => {
+      // One row per key, model and UTC day. Deleting a key deletes its rows.
+      target.run(`
+        CREATE TABLE usage_daily (
+          key_id          INTEGER NOT NULL REFERENCES api_keys(id) ON DELETE CASCADE,
+          model           TEXT    NOT NULL,
+          day             TEXT    NOT NULL,
+          requests        INTEGER NOT NULL DEFAULT 0,
+          inputs          INTEGER NOT NULL DEFAULT 0,
+          cache_hits      INTEGER NOT NULL DEFAULT 0,
+          upstream_count  INTEGER NOT NULL DEFAULT 0,
+          upstream_tokens INTEGER NOT NULL DEFAULT 0,
+          cost_usd        REAL    NOT NULL DEFAULT 0,
+          first_request   TEXT    NOT NULL,
+          last_request    TEXT    NOT NULL,
+          PRIMARY KEY (key_id, model, day)
+        ) WITHOUT ROWID
+      `);
+      target.run("CREATE INDEX idx_usage_daily_day ON usage_daily(day)");
+      if (exists("requests")) {
+        target.run(`
+          INSERT INTO usage_daily
+          SELECT key_id, model, date(created_at), COUNT(*), SUM(input_count), SUM(cache_hits),
+                 SUM(upstream_count), SUM(upstream_tokens), SUM(cost_usd), MIN(created_at), MAX(created_at)
+          FROM requests GROUP BY key_id, model, date(created_at)
+        `);
+      }
+    })();
+  }
+  if (exists("requests")) target.run(`
+    CREATE TRIGGER IF NOT EXISTS requests_usage_daily AFTER INSERT ON requests BEGIN
+      INSERT INTO usage_daily (key_id, model, day, requests, inputs, cache_hits, upstream_count,
+                               upstream_tokens, cost_usd, first_request, last_request)
+      VALUES (NEW.key_id, NEW.model, date(NEW.created_at), 1, NEW.input_count, NEW.cache_hits,
+              NEW.upstream_count, NEW.upstream_tokens, NEW.cost_usd, NEW.created_at, NEW.created_at)
+      ON CONFLICT (key_id, model, day) DO UPDATE SET
+        requests        = requests + 1,
+        inputs          = inputs + excluded.inputs,
+        cache_hits      = cache_hits + excluded.cache_hits,
+        upstream_count  = upstream_count + excluded.upstream_count,
+        upstream_tokens = upstream_tokens + excluded.upstream_tokens,
+        cost_usd        = cost_usd + excluded.cost_usd,
+        last_request    = excluded.last_request;
+    END
+  `);
+
+  if (!exists("cache_stats")) {
+    target.transaction(() => {
+      target.run(`
+        CREATE TABLE cache_stats (
+          model   TEXT    PRIMARY KEY,
+          entries INTEGER NOT NULL DEFAULT 0,
+          tokens  INTEGER NOT NULL DEFAULT 0,
+          hits    INTEGER NOT NULL DEFAULT 0
+        ) WITHOUT ROWID
+      `);
+      if (exists("embeddings_cache")) {
+        target.run(`
+          INSERT INTO cache_stats (model, entries, tokens)
+          SELECT model, COUNT(*), SUM(tokens) FROM embeddings_cache GROUP BY model
+        `);
+        target.run(`
+          UPDATE cache_stats SET hits = (
+            SELECT COALESCE(SUM(h.hit_count), 0)
+            FROM cache_hits h JOIN embeddings_cache c USING (cache_key)
+            WHERE c.model = cache_stats.model
+          )
+        `);
+      }
+    })();
+  }
+  // Hits are attributed to the entry's model; cache_hits rows must be deleted
+  // before their embeddings_cache rows (as admin.ts does) to be subtracted.
+  if (!exists("embeddings_cache") || !exists("cache_hits")) return;
+  target.run(`
+    CREATE TRIGGER IF NOT EXISTS cache_stats_insert AFTER INSERT ON embeddings_cache BEGIN
+      INSERT INTO cache_stats (model, entries, tokens) VALUES (NEW.model, 1, NEW.tokens)
+      ON CONFLICT (model) DO UPDATE SET entries = entries + 1, tokens = tokens + excluded.tokens;
+    END
+  `);
+  target.run(`
+    CREATE TRIGGER IF NOT EXISTS cache_stats_delete AFTER DELETE ON embeddings_cache BEGIN
+      UPDATE cache_stats SET entries = entries - 1, tokens = tokens - OLD.tokens WHERE model = OLD.model;
+      DELETE FROM cache_stats WHERE model = OLD.model AND entries <= 0;
+    END
+  `);
+  target.run(`
+    CREATE TRIGGER IF NOT EXISTS cache_stats_hit_insert AFTER INSERT ON cache_hits BEGIN
+      UPDATE cache_stats SET hits = hits + NEW.hit_count
+      WHERE model = (SELECT model FROM embeddings_cache WHERE cache_key = NEW.cache_key);
+    END
+  `);
+  target.run(`
+    CREATE TRIGGER IF NOT EXISTS cache_stats_hit_update AFTER UPDATE OF hit_count ON cache_hits BEGIN
+      UPDATE cache_stats SET hits = hits + NEW.hit_count - OLD.hit_count
+      WHERE model = (SELECT model FROM embeddings_cache WHERE cache_key = NEW.cache_key);
+    END
+  `);
+  target.run(`
+    CREATE TRIGGER IF NOT EXISTS cache_stats_hit_delete AFTER DELETE ON cache_hits BEGIN
+      UPDATE cache_stats SET hits = hits - OLD.hit_count
+      WHERE model = (SELECT model FROM embeddings_cache WHERE cache_key = OLD.cache_key);
+    END
+  `);
 }
 
 export type ApiKey = {

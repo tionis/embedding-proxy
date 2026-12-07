@@ -28,7 +28,7 @@ export function extractBearer(req: Request): string | null {
 // Only upstream (non-cached) costs count against the budget.
 export function checkBudget(keyId: number, budgetUsd: number | null): { ok: boolean; spent: number } {
   const row = db.query<{ spent: number }, [number]>(
-    "SELECT COALESCE(SUM(cost_usd), 0) AS spent FROM requests WHERE key_id = ?"
+    "SELECT COALESCE(SUM(cost_usd), 0) AS spent FROM usage_daily WHERE key_id = ?"
   ).get(keyId);
   const spent = row?.spent ?? 0;
   if (budgetUsd === null) return { ok: true, spent };
