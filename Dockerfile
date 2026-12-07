@@ -7,7 +7,7 @@ COPY package.json bun.lock* ./
 RUN bun install --frozen-lockfile
 
 # Copy application source
-COPY *.ts *.html ./
+COPY *.ts *.html README.md ./
 
 # Data directory — mount a volume here in production
 RUN mkdir -p /data

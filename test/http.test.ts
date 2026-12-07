@@ -53,3 +53,21 @@ describe("CORS helpers", () => {
     expect(res.headers.get("access-control-allow-methods")).toContain("POST");
   });
 });
+
+describe("API reference", () => {
+  test("/docs.md is built from the README and covers the current API", async () => {
+    const { handleDocs } = await import("../docs");
+    const text = await handleDocs().text();
+    for (const s of ["/v1/embeddings", "/v1/cache/check", "/v1/cache/lookup", "/ml/predict", "upstream_rate_limited", "dimensions", "MANAGED_KEYS_FILE"]) {
+      expect(text).toContain(s);
+    }
+  });
+
+  test("/openapi.json lists every route", async () => {
+    const { handleOpenApi } = await import("../docs");
+    const spec = await handleOpenApi(new Request("http://x/openapi.json")).json() as { paths: Record<string, unknown> };
+    for (const p of ["/v1/embeddings", "/v1/cache/lookup", "/v1/cache/check", "/ml/predict", "/admin/cache/delete"]) {
+      expect(Object.keys(spec.paths)).toContain(p);
+    }
+  });
+});

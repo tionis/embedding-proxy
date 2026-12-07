@@ -1,6 +1,8 @@
 // Serves GET /docs.md  — LLM/human-readable markdown API reference
 // Serves GET /openapi.json — OpenAPI 3.1 spec for tooling integration
 
+import readme from "./README.md" with { type: "text" };
+
 export function handleDocs(): Response {
   return new Response(DOCS_MD, {
     headers: { "Content-Type": "text/markdown; charset=utf-8" },
@@ -14,306 +16,22 @@ export function handleOpenApi(req: Request): Response {
 }
 
 // ─── Markdown reference ────────────────────────────────────────────────────
+// Built from the README's API sections, so the served reference cannot drift from it.
 
-const DOCS_MD = `\
-# Embedding Proxy — API Reference
+function section(text: string, from: string, to: string): string {
+  const start = text.indexOf(from);
+  const end = text.indexOf(to, start);
+  if (start < 0 || end < 0) throw new Error(`README is missing the "${from}" or "${to}" heading`);
+  return text.slice(start, end).trim();
+}
+
+export const DOCS_MD = `# Embedding Proxy — API Reference
 
 A caching proxy for text and image embeddings. Text embeddings are forwarded to
 OpenRouter; image/text CLIP embeddings are forwarded to immich-machine-learning
 runners. Results are cached in SQLite so identical inputs never hit upstream twice.
 
-## Authentication
-
-All embedding and CLIP endpoints require a Bearer token created via the admin panel
-(or declared by SHA-256 hash in the server's \`MANAGED_KEYS_FILE\`):
-
-\`\`\`
-Authorization: Bearer emb_<token>
-\`\`\`
-
-Admin endpoints require the server's \`ADMIN_KEY\`:
-
-\`\`\`
-Authorization: Bearer <ADMIN_KEY>
-\`\`\`
-
----
-
-## Text embeddings
-
-### POST /v1/embeddings
-
-Also available at \`POST /api/v1/embeddings\`.
-
-Forwards to OpenRouter. Responses are cached per model+input. Batch requests are
-handled per-item — cached items return instantly while only misses go upstream.
-
-**Request (JSON)**
-
-\`\`\`json
-{
-  "model": "openai/text-embedding-3-small",
-  "input": "hello world"
-}
-\`\`\`
-
-- \`model\` (string, required) — any OpenRouter embedding model ID
-- \`input\` (string | string[], required) — one or more texts to embed
-- \`encoding_format\` (string, optional) — \`"float"\` (default) returns arrays of numbers;
-  \`"base64"\` returns each vector as base64 of little-endian float32 (about 4× smaller).
-  Anything else is a 400.
-
-**Response (JSON)**
-
-\`\`\`json
-{
-  "object": "list",
-  "data": [
-    { "object": "embedding", "index": 0, "embedding": [0.0023, -0.0091, 0.0387] }
-  ],
-  "model": "openai/text-embedding-3-small",
-  "usage": { "prompt_tokens": 4, "total_tokens": 4 }
-}
-\`\`\`
-
-**Errors**
-
-| Status | Meaning |
-|--------|---------|
-| 401 | Missing or invalid API key |
-| 429 | Upstream budget exceeded (cached inputs still served) |
-| 502 | OpenRouter returned an error |
-| 503 | \`OPENROUTER_API_KEY\` not configured on the server |
-
----
-
-## Immich CLIP predict
-
-### POST /ml/predict
-
-Proxy to immich-machine-learning runners for image and text CLIP embeddings.
-Uses the same multipart/form-data body format as the immich \`/predict\` endpoint.
-Requires \`IMMICH_ML_URLS\` to be configured on the server.
-
-The embedding is cached per model+content (SHA-256 of model name + image bytes or
-text string). Cache hits return instantly with no runner involved.
-
-**Request (multipart/form-data)**
-
-Fields:
-
-- \`entries\` (string, required) — JSON string describing the task:
-  - For image (visual CLIP): \`{"clip":{"visual":{"modelName":"<model>"}}}\`
-  - For text (textual CLIP): \`{"clip":{"textual":{"modelName":"<model>"}}}\`
-- \`image\` (file) — image binary, required for visual CLIP
-- \`text\` (string) — plain text, required for textual CLIP
-
-**Image embedding example**
-
-\`\`\`bash
-curl /ml/predict \\
-  -H "Authorization: Bearer emb_your_token" \\
-  -F 'entries={"clip":{"visual":{"modelName":"ViT-SO400M-16-SigLIP2-384__webli"}}}' \\
-  -F 'image=@photo.jpg'
-\`\`\`
-
-**Text (CLIP textual) embedding example**
-
-\`\`\`bash
-curl /ml/predict \\
-  -H "Authorization: Bearer emb_your_token" \\
-  -F 'entries={"clip":{"textual":{"modelName":"ViT-SO400M-16-SigLIP2-384__webli"}}}' \\
-  -F 'text=a photo of a cat'
-\`\`\`
-
-**Response (JSON)**
-
-\`\`\`json
-{ "clip": [0.0231, -0.0104, 0.0387] }
-\`\`\`
-
-Visual requests served from the runner also include \`imageHeight\` and \`imageWidth\`
-(omitted on cache hits).
-
-**Errors**
-
-| Status | Meaning |
-|--------|---------|
-| 401 | Missing or invalid API key |
-| 400 | Malformed body, invalid \`entries\` JSON, or missing \`image\`/\`text\` field |
-| 502 | Runner returned an error |
-| 503 | \`IMMICH_ML_URLS\` not configured, or all runners currently unhealthy |
-
----
-
-## Cache hydration
-
-### POST /v1/cache/lookup
-
-Also available at \`POST /api/v1/cache/lookup\`.
-
-Batch-query the cache by pre-computed cache keys. Clients can hash their inputs
-locally and check which ones are already cached before sending data over the wire,
-reducing upstream bandwidth.
-
-**Cache key format**
-
-Compute the cache key with SHA-256:
-
-| Input type | Key input |
-|------------|-----------|
-| Text embedding | \`model + "\\x00" + text\` |
-| Image CLIP (visual) | \`model + "\\x00image\\x00" + imageBytes\` |
-| Text CLIP (textual) | \`model + "\\x00" + text\` |
-
-**Request (JSON)**
-
-\`\`\`json
-{
-  "keys": [
-    "a3f1c2...",
-    "7bd094..."
-  ]
-}
-\`\`\`
-
-- \`keys\` (string[], required) — pre-computed hex SHA-256 cache keys (max 999 per request — split larger batches client-side and issue requests concurrently)
-
-**Response (JSON)**
-
-\`\`\`json
-{
-  "hits": {
-    "a3f1c2...": { "object": "embedding", "embedding": [0.0231, -0.0104] }
-  },
-  "misses": ["7bd094..."]
-}
-\`\`\`
-
-**Example (Node.js / image hashing)**
-
-\`\`\`js
-import { createHash } from "crypto";
-import { readFileSync } from "fs";
-
-const model = "ViT-SO400M-16-SigLIP2-384__webli";
-const imageBytes = readFileSync("photo.jpg");
-const key = createHash("sha256")
-  .update(model + "\\x00image\\x00")
-  .update(imageBytes)
-  .digest("hex");
-
-const res = await fetch("/v1/cache/lookup", {
-  method: "POST",
-  headers: { "Authorization": "Bearer emb_...", "Content-Type": "application/json" },
-  body: JSON.stringify({ keys: [key] }),
-});
-const { hits, misses } = await res.json();
-// hits[key].embedding — cached vector, or key appears in misses
-\`\`\`
-
-**Errors**
-
-| Status | Meaning |
-|--------|---------|
-| 401 | Missing or invalid API key |
-| 400 | \`keys\` missing or not a non-empty array |
-
----
-
-## Admin API
-
-All admin endpoints require \`Authorization: Bearer <ADMIN_KEY>\`.
-
-### GET /admin/stats
-
-Global usage stats and cache summary.
-
-**Response**
-
-\`\`\`json
-{
-  "global": {
-    "total_requests": 120,
-    "total_inputs": 540,
-    "total_cache_hits": 310,
-    "total_upstream": 230,
-    "total_cost_usd": 0.0046
-  },
-  "cache": { "total_entries": 890, "total_hits": 1204 },
-  "daily": [
-    { "date": "2026-03-21", "cost_usd": 0.0012, "inputs": 80, "cache_hits": 60 }
-  ]
-}
-\`\`\`
-
-### GET /admin/tokens
-
-List all API keys with per-token usage stats. Each token has \`managed\`: \`1\` if it
-is declared in the server's \`MANAGED_KEYS_FILE\` (read-only here), \`0\` otherwise.
-
-### POST /admin/tokens
-
-Create a new API key. The raw key is returned once and never stored.
-
-**Request**
-
-\`\`\`json
-{ "name": "my-app", "budget_usd": 5.00 }
-\`\`\`
-
-\`budget_usd\` is optional (omit for unlimited).
-
-**Response**
-
-\`\`\`json
-{ "id": 1, "key": "emb_..." }
-\`\`\`
-
-### GET /admin/tokens/:id
-
-Token detail with per-model usage breakdown.
-
-### PATCH /admin/tokens/:id
-
-Update a token. Any combination of fields:
-
-\`\`\`json
-{ "name": "new-name", "enabled": 0, "budget_usd": 10.0 }
-\`\`\`
-
-Set \`budget_usd\` to \`null\` for unlimited. Set \`enabled\` to \`0\` to disable.
-Returns \`409\` for a managed key.
-
-### DELETE /admin/tokens/:id
-
-Delete a token and all its request history (cascades). Returns \`409\` for a managed key.
-
-### GET /admin/cache
-
-Cache stats grouped by model.
-
-### DELETE /admin/cache
-
-Purge all cached embeddings. They will be re-fetched from upstream on next use.
-
----
-
-## Caching behaviour
-
-- Text embeddings: cache key = SHA-256(\`model + "\\x00" + input_text\`)
-- Image CLIP: cache key = SHA-256(\`model + "\\x00image\\x00" + image_bytes\`)
-- Text CLIP: cache key = SHA-256(\`model + "\\x00" + text\`)
-- Cache hits bypass upstream entirely and do not count against any budget.
-- A token's \`budget_usd\` is only debited for upstream (non-cached) calls.
-
-## Runner selection (immich CLIP)
-
-Configure via env vars:
-
-- \`IMMICH_ML_URLS\` — comma-separated list of runner base URLs, e.g. \`http://runner1:3003,http://runner2:3003\`
-- \`IMMICH_ML_STRATEGY\` — \`first-healthy\` (default, same as immich) or \`round-robin\`
-- \`IMMICH_ML_HEALTH_INTERVAL\` — seconds between \`GET /ping\` health checks (default: 30)
+${section(readme, "## Environment variables", "## Data model")}
 `;
 
 // ─── OpenAPI 3.1 spec ──────────────────────────────────────────────────────
@@ -395,7 +113,30 @@ function buildOpenApiSpec(serverUrl: string) {
         },
         Error: {
           type: "object",
+          description: "Plain error body used by /ml/predict and /admin/*",
           properties: { error: { type: "string" } },
+          required: ["error"],
+        },
+        ApiError: {
+          type: "object",
+          description: "OpenAI-style error body used by /v1/*",
+          properties: {
+            error: {
+              type: "object",
+              properties: {
+                message: { type: "string" },
+                type: {
+                  type: "string",
+                  enum: ["invalid_request_error", "authentication_error", "rate_limit_error", "insufficient_quota", "upstream_error", "server_error"],
+                },
+                code: {
+                  type: ["string", "null"],
+                  examples: ["budget_exceeded", "upstream_rejected_request", "upstream_rate_limited", "upstream_credits_exhausted", "upstream_auth_failed", "upstream_timeout", "upstream_error"],
+                },
+              },
+              required: ["message", "type", "code"],
+            },
+          },
           required: ["error"],
         },
       },
@@ -412,7 +153,9 @@ function buildOpenApiSpec(serverUrl: string) {
           summary: "Immich CLIP predict (image or text)",
           description:
             "Proxy to immich-machine-learning runners. Same multipart/form-data body as the " +
-            "immich /predict endpoint. Cached per model+content. Requires IMMICH_ML_URLS on the server.",
+            "immich /predict endpoint. Single-CLIP requests are cached per model+content; other tasks " +
+            "(e.g. facial recognition) are passed through uncached. Failing runners are skipped. " +
+            "Requires IMMICH_ML_URLS on the server.",
           tags: ["CLIP"],
           requestBody: {
             required: true,
@@ -451,10 +194,11 @@ function buildOpenApiSpec(serverUrl: string) {
               description: "CLIP embedding vector (and image dimensions when served from runner)",
               content: { "application/json": { schema: { $ref: "#/components/schemas/ClipResponse" } } },
             },
-            "400": { description: "Malformed body or missing fields", content: { "application/json": { schema: { $ref: "#/components/schemas/Error" } } } },
+            "400": { description: "Malformed body or missing fields, or a runner rejected the request", content: { "application/json": { schema: { $ref: "#/components/schemas/Error" } } } },
             "401": { description: "Missing or invalid API key",       content: { "application/json": { schema: { $ref: "#/components/schemas/Error" } } } },
-            "502": { description: "Runner returned an error",         content: { "application/json": { schema: { $ref: "#/components/schemas/Error" } } } },
+            "502": { description: "Every runner failed or returned unusable data", content: { "application/json": { schema: { $ref: "#/components/schemas/Error" } } } },
             "503": { description: "No runners configured or all unhealthy", content: { "application/json": { schema: { $ref: "#/components/schemas/Error" } } } },
+            "504": { description: "The last runner tried timed out",  content: { "application/json": { schema: { $ref: "#/components/schemas/Error" } } } },
           },
         },
       },
@@ -463,6 +207,12 @@ function buildOpenApiSpec(serverUrl: string) {
       },
       "/api/v1/cache/lookup": {
         post: { ...cacheLookupOperation(), summary: "Cache hydration lookup (alternate path)" },
+      },
+      "/v1/cache/check": {
+        post: cacheCheckOperation(),
+      },
+      "/api/v1/cache/check": {
+        post: { ...cacheCheckOperation(), summary: "Cache existence check (alternate path)" },
       },
       "/v1/models": {
         get: {
@@ -532,7 +282,7 @@ function buildOpenApiSpec(serverUrl: string) {
             },
           },
           responses: {
-            "201": { description: "Created. Returns {id, key} — raw key shown once only." },
+            "201": { description: "Created. Returns {id, key, prefix, name} — the raw key is shown once only." },
             "400": { description: "Missing name" },
             "401": { description: "Unauthorized" },
           },
@@ -581,10 +331,29 @@ function buildOpenApiSpec(serverUrl: string) {
           responses: { "200": { description: "Cache stats" }, "401": { description: "Unauthorized" } },
         },
         delete: {
-          summary: "Purge all cached embeddings",
+          summary: "Purge cached embeddings: all of them, or one model's with ?model=",
           tags: ["Admin"],
           security: [{ adminAuth: [] }],
+          parameters: [{
+            name: "model", in: "query", required: false, schema: { type: "string" },
+            description: "Only delete this model's entries (all dimensions variants). Omit to flush everything.",
+          }],
           responses: { "200": { description: "{ deleted: N }" }, "401": { description: "Unauthorized" } },
+        },
+      },
+      "/admin/cache/delete": {
+        post: {
+          summary: "Delete the listed cache entries",
+          tags: ["Admin"],
+          security: [{ adminAuth: [] }],
+          requestBody: {
+            required: true,
+            content: { "application/json": { schema: {
+              type: "object", required: ["keys"],
+              properties: { keys: { type: "array", items: { type: "string" }, minItems: 1 } },
+            } } },
+          },
+          responses: { "200": { description: "{ deleted: N }" }, "400": { description: "keys missing or invalid" }, "401": { description: "Unauthorized" } },
         },
       },
       "/docs.md": {
@@ -613,8 +382,7 @@ function cacheLookupOperation() {
     description:
       "Batch-query the cache by pre-computed SHA-256 cache keys. " +
       "Clients hash their inputs locally to check which are already cached before sending data over the wire. " +
-      "Key format — text/textual CLIP: sha256(model + '\\x00' + text); " +
-      "visual CLIP: sha256(model + '\\x00image\\x00' + imageBytes).",
+      KEY_FORMAT + " Served vectors are logged against the API key as cache hits.",
     tags: ["Cache"],
     requestBody: {
       required: true,
@@ -631,6 +399,7 @@ function cacheLookupOperation() {
                 description: "Pre-computed hex SHA-256 cache keys. Max 999 per request — split larger batches client-side.",
                 example: ["a3f1c2d4...", "7bd09400..."],
               },
+              encoding_format: ENCODING_FORMAT,
             },
           },
         },
@@ -650,7 +419,7 @@ function cacheLookupOperation() {
                     type: "object",
                     properties: {
                       object:    { type: "string", enum: ["embedding"] },
-                      embedding: { type: "array", items: { type: "number" } },
+                      embedding: EMBEDDING_VALUE,
                     },
                     required: ["object", "embedding"],
                   },
@@ -667,8 +436,39 @@ function cacheLookupOperation() {
           },
         },
       },
-      "400": { description: "keys missing or not a non-empty array", content: { "application/json": { schema: { $ref: "#/components/schemas/Error" } } } },
-      "401": { description: "Missing or invalid API key",            content: { "application/json": { schema: { $ref: "#/components/schemas/Error" } } } },
+      "400": { description: "keys missing, not a non-empty array of strings, or too many; bad encoding_format", content: API_ERROR },
+      "401": { description: "Missing or invalid API key", content: API_ERROR },
+    },
+  };
+}
+
+function cacheCheckOperation() {
+  return {
+    summary: "Cache existence check",
+    description:
+      "Which of the given cache keys are cached, without transferring vectors or counting hits. " +
+      "Use it to find what still needs embedding before syncing. " + KEY_FORMAT,
+    tags: ["Cache"],
+    requestBody: {
+      required: true,
+      content: { "application/json": { schema: {
+        type: "object", required: ["keys"],
+        properties: { keys: { type: "array", items: { type: "string" }, maxItems: 10000, description: "Hex SHA-256 cache keys, at most 10,000" } },
+      } } },
+    },
+    responses: {
+      "200": {
+        description: "Unique keys split into cached and missing, in request order",
+        content: { "application/json": { schema: {
+          type: "object", required: ["cached", "missing"],
+          properties: {
+            cached:  { type: "array", items: { type: "string" } },
+            missing: { type: "array", items: { type: "string" } },
+          },
+        } } },
+      },
+      "400": { description: "keys missing, not a non-empty array of strings, or more than 10,000", content: API_ERROR },
+      "401": { description: "Missing or invalid API key", content: API_ERROR },
     },
   };
 }
@@ -677,8 +477,9 @@ function embeddingsOperation() {
   return {
     summary: "Text embeddings",
     description:
-      "OpenAI-compatible embeddings endpoint backed by OpenRouter. " +
-      "Each input is looked up in cache independently; misses are batched to upstream.",
+      "OpenAI-compatible embeddings endpoint backed by OpenRouter. Each distinct input is looked up in " +
+      "the cache; misses are fetched in chunks of 256 (cached as each succeeds), and concurrent requests " +
+      "for the same input share one upstream call.",
     tags: ["Text embeddings"],
     requestBody: {
       required: true,
@@ -688,9 +489,10 @@ function embeddingsOperation() {
             type: "object",
             required: ["model", "input"],
             properties: {
-              model:           { type: "string", example: "openai/text-embedding-3-small" },
-              input:           { oneOf: [{ type: "string" }, { type: "array", items: { type: "string" } }] },
-              encoding_format: { type: "string", enum: ["float", "base64"], default: "float", description: "base64 = little-endian float32 bytes, base64-encoded" },
+              model:           { type: "string", example: "openai/text-embedding-3-small", description: "Bare OpenAI names are mapped to their openai/ IDs" },
+              input:           { oneOf: [{ type: "string" }, { type: "array", items: { type: "string" }, minItems: 1, maxItems: 2048 }] },
+              encoding_format: ENCODING_FORMAT,
+              dimensions:      { type: "integer", minimum: 1, description: "Shortened output vectors, for models that support it; cached separately" },
             },
           },
         },
@@ -699,12 +501,42 @@ function embeddingsOperation() {
     responses: {
       "200": {
         description: "Embedding vectors in OpenAI format",
+        headers: {
+          "X-Cache-Hits":   { schema: { type: "integer" }, description: "Inputs served without an upstream call by this request" },
+          "X-Cache-Misses": { schema: { type: "integer" }, description: "Inputs fetched from OpenRouter" },
+        },
         content: { "application/json": { schema: { $ref: "#/components/schemas/EmbeddingsResponse" } } },
       },
-      "401": { description: "Missing or invalid API key",              content: { "application/json": { schema: { $ref: "#/components/schemas/Error" } } } },
-      "429": { description: "Budget exceeded (cache hits still work)", content: { "application/json": { schema: { $ref: "#/components/schemas/Error" } } } },
-      "502": { description: "OpenRouter returned an error",            content: { "application/json": { schema: { $ref: "#/components/schemas/Error" } } } },
-      "503": { description: "OPENROUTER_API_KEY not configured",       content: { "application/json": { schema: { $ref: "#/components/schemas/Error" } } } },
+      "400": { description: "Invalid request, or OpenRouter rejected it (code upstream_rejected_request)", content: API_ERROR },
+      "401": { description: "Missing or invalid API key", content: API_ERROR },
+      "429": {
+        description: "Key budget exceeded (insufficient_quota / budget_exceeded; cache hits still work) or OpenRouter rate limit (rate_limit_error, with Retry-After)",
+        headers: { "Retry-After": { schema: { type: "string" } } },
+        content: API_ERROR,
+      },
+      "500": { description: "Internal error", content: API_ERROR },
+      "502": { description: "OpenRouter failed or returned malformed data; nothing was cached", content: API_ERROR },
+      "503": { description: "OPENROUTER_API_KEY not configured, or OpenRouter rejected the proxy's key or credits", content: API_ERROR },
+      "504": { description: "OpenRouter did not answer in time", content: API_ERROR },
     },
   };
 }
+
+const API_ERROR = { "application/json": { schema: { $ref: "#/components/schemas/ApiError" } } };
+
+const ENCODING_FORMAT = {
+  type: "string", enum: ["float", "base64"], default: "float",
+  description: "base64 = little-endian float32 bytes, base64-encoded (about 4x smaller)",
+};
+
+const EMBEDDING_VALUE = {
+  oneOf: [
+    { type: "array", items: { type: "number" } },
+    { type: "string", description: "base64 of little-endian float32 (encoding_format: base64)" },
+  ],
+};
+
+const KEY_FORMAT =
+  "Keys are hex SHA-256 of: text embeddings — keyModel + '\\x00' + text, where keyModel is the canonical model ID, " +
+  "or '<model>#dimensions=<n>' when dimensions was given; textual CLIP — modelName + '\\x00' + text; " +
+  "visual CLIP — modelName + '\\x00image\\x00' + imageBytes.";

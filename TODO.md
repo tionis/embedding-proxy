@@ -37,4 +37,4 @@ Backend error handling and API review (2026-12-07). One commit per item or group
 ## Docs
 
 - [x] `POST /admin/tokens` returns `id` as documented
-- [ ] Document that the cache is shared across API keys, and all the changes above (README, `/docs.md`, `/openapi.json`)
+- [x] Document that the cache is shared across API keys, and all the changes above (README, `/docs.md`, `/openapi.json`)

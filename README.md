@@ -40,15 +40,41 @@ Server starts on port `8080` by default. Open `http://localhost:8080/` for the a
 | `IMMICH_ML_HEALTH_INTERVAL` | No | `30` | Seconds between runner `/ping` health checks |
 | `PORT` | No | `8080` | Port to listen on |
 | `DB_PATH` | No | `./data.db` | Path to the SQLite database file |
+| `OPENROUTER_TIMEOUT_MS` | No | `60000` | Timeout per OpenRouter attempt, in milliseconds |
 | `MANAGED_KEYS_FILE` | No | — | JSON file of API keys declared by SHA-256 hash, reconciled on startup (see [Managed keys](#managed-keys)) |
 
 ## API
 
-All endpoints require an API key issued via the admin panel:
+All endpoints except the admin API require an API key issued via the admin panel or declared in `MANAGED_KEYS_FILE`:
 
 ```
 Authorization: Bearer emb_<key>
 ```
+
+The full reference is served by the proxy itself at `/docs.md` (Markdown) and `/openapi.json` (OpenAPI 3.1).
+
+### Errors
+
+`/v1/*` endpoints return errors in the OpenAI format:
+
+```json
+{ "error": { "message": "OpenRouter rate limit: …", "type": "rate_limit_error", "code": "upstream_rate_limited" } }
+```
+
+| Status | `type` | `code` | Meaning |
+|---|---|---|---|
+| `400` | `invalid_request_error` | `null` | Malformed request (bad JSON, missing `model`, more than 2048 inputs, …) |
+| `400` | `invalid_request_error` | `upstream_rejected_request` | OpenRouter rejected the request (input too long, unknown model, …); retrying won't help |
+| `401` | `authentication_error` | `null` | Missing, unknown or disabled API key |
+| `429` | `insufficient_quota` | `budget_exceeded` | The key's `budget_usd` is spent (cached inputs are still served) |
+| `429` | `rate_limit_error` | `upstream_rate_limited` | OpenRouter rate limit; `Retry-After` is passed through |
+| `502` | `upstream_error` | `upstream_error` | OpenRouter failed or returned malformed data (nothing is cached) |
+| `503` | `insufficient_quota` | `upstream_credits_exhausted` | The proxy's OpenRouter credits are exhausted |
+| `503` | `upstream_error` | `upstream_auth_failed` | OpenRouter rejected the proxy's own API key |
+| `504` | `upstream_error` | `upstream_timeout` | OpenRouter did not answer within `OPENROUTER_TIMEOUT_MS` |
+| `500` | `server_error` | `null` | Bug in the proxy (logged server-side) |
+
+Network errors, 5xx and timeouts from OpenRouter are retried twice (after 250 ms and 1 s) before the client sees them. The admin API and `/ml/predict` use a plain `{"error": "message"}` body.
 
 ### Text embeddings (OpenRouter)
 
@@ -57,20 +83,60 @@ POST /v1/embeddings
 POST /api/v1/embeddings
 ```
 
-**Request** — identical to the OpenAI API:
+**Request** — as in the OpenAI API:
 
 ```json
 {
   "model": "text-embedding-3-small",
-  "input": "your text here"
+  "input": ["first text", "second text"],
+  "encoding_format": "float",
+  "dimensions": 512
 }
 ```
 
-`input` can be a string or an array of strings. Each input is looked up in the cache independently, so a batch request may be partially served from cache.
+| Field | Description |
+|---|---|
+| `model` | Any OpenRouter embedding model ID. The bare OpenAI names `text-embedding-ada-002`, `text-embedding-3-small` and `text-embedding-3-large` are sent upstream (and cached) as their `openai/…` IDs, so both spellings share one cache entry. |
+| `input` | A string or an array of up to 2048 strings. Token arrays are not supported. |
+| `encoding_format` | `"float"` (default) or `"base64"`: each vector as base64 of little-endian float32, about 4× smaller. |
+| `dimensions` | Optional positive integer, forwarded to OpenRouter for models that support shortened vectors. Vectors of different `dimensions` are cached separately. |
 
-`encoding_format` may be `"float"` (the default) or `"base64"`, which returns each vector as base64-encoded little-endian float32, as in the OpenAI API. Base64 responses are about 4× smaller.
+**Response** — the OpenAI format, with the requested `model` echoed back. Two extra headers say how the request was served: `X-Cache-Hits` (inputs served without an upstream call by this request) and `X-Cache-Misses` (inputs fetched from OpenRouter).
 
-**Response** — identical to the OpenAI API format.
+How a request is served:
+
+1. Every input is looked up in the cache; repeated inputs are looked up and fetched once.
+2. If another request is already fetching one of the missing inputs, this request waits for that result instead of paying for its own call.
+3. The remaining misses go to OpenRouter in chunks of 256, at most 4 at a time. Each chunk is validated and cached as soon as it returns.
+4. If a chunk fails, no new chunks start, and the error message says how many inputs were cached; a retry fetches only the rest. The cost of every successful chunk is recorded against the key either way.
+
+### Cache API
+
+Clients can hash their inputs locally and ask the cache directly, e.g. to sync embeddings between devices without re-sending text. Keys are hex SHA-256 digests:
+
+| Input type | Hashed bytes |
+|---|---|
+| Text embedding | `keyModel + "\x00" + text`, where `keyModel` is the canonical model ID, or `<model>#dimensions=<n>` when `dimensions` was given |
+| Image CLIP (visual) | `modelName + "\x00image\x00" + imageBytes` |
+| Text CLIP (textual) | `modelName + "\x00" + text` |
+
+**`POST /v1/cache/check`** — which keys are cached, without transferring vectors or counting hits. Up to 10,000 keys per request.
+
+```json
+{ "keys": ["a3f1c2…", "7bd094…"] }
+→ { "cached": ["a3f1c2…"], "missing": ["7bd094…"] }
+```
+
+**`POST /v1/cache/lookup`** — the cached vectors themselves. Up to 999 keys per request; accepts `encoding_format` like `/v1/embeddings`. Served vectors are logged against the API key as cache hits.
+
+```json
+{ "keys": ["a3f1c2…", "7bd094…"], "encoding_format": "base64" }
+→ { "hits": { "a3f1c2…": { "object": "embedding", "embedding": "…" } }, "misses": ["7bd094…"] }
+```
+
+A typical sync: hash every input, `check` in batches of 10,000, `lookup` the cached ones you don't have locally, and send the missing inputs to `/v1/embeddings`.
+
+**The cache is shared by all API keys.** Any key can read any cached vector by its key, and can find out whether a given text has been embedded by anyone. That is the point when every key belongs to you; don't hand keys to people who must not learn what the others embed.
 
 ### Immich CLIP predict (image + text)
 
@@ -106,14 +172,19 @@ curl http://localhost:8080/ml/predict \
 
 Visual requests include `imageHeight` and `imageWidth` when served from the runner (not included on cache hits).
 
+Requests with a single CLIP task are cached. Anything else (e.g. facial recognition) is passed through to a runner uncached, so immich can use the proxy as its only ML endpoint.
+
+The healthy runners are tried in strategy order. A runner that is unreachable, times out (30 s), answers 5xx or returns an unusable reply is marked down at once and the next one is tried; it rejoins after its next successful `/ping`. Replies are validated before caching.
+
 **Error responses:**
 
 | Code | Meaning |
 |---|---|
 | `401` | Missing or invalid API key |
-| `400` | Malformed body (bad JSON in `entries`, missing fields) |
-| `502` | Runner returned an error |
+| `400` | Malformed body (bad JSON in `entries`, missing fields), or a runner rejected the request (4xx, not retried on other runners) |
+| `502` | Every runner failed or returned unusable data |
 | `503` | No `IMMICH_ML_URLS` configured, or all runners unhealthy |
+| `504` | The last runner tried timed out |
 
 ### Admin API
 
@@ -123,12 +194,14 @@ All admin endpoints require `Authorization: Bearer <ADMIN_KEY>`.
 |---|---|---|
 | `GET` | `/admin/stats` | Global usage stats + cache summary |
 | `GET` | `/admin/tokens` | List all API keys with usage stats |
-| `POST` | `/admin/tokens` | Create a new API key |
+| `POST` | `/admin/tokens` | Create a new API key; returns `{id, key, prefix, name}` |
 | `GET` | `/admin/tokens/:id` | Get a key with per-model breakdown |
 | `PATCH` | `/admin/tokens/:id` | Update name, enabled status, or budget (`409` for managed keys) |
 | `DELETE` | `/admin/tokens/:id` | Delete a key (cascades request history; `409` for managed keys) |
 | `GET` | `/admin/cache` | Cache stats by model |
 | `DELETE` | `/admin/cache` | Flush the entire embedding cache |
+| `DELETE` | `/admin/cache?model=<id>` | Delete one model's entries (all `dimensions` variants) |
+| `POST` | `/admin/cache/delete` | Delete the entries listed in `{"keys": [...]}` |
 
 #### Create a key
 
@@ -173,18 +246,13 @@ Managed keys appear in the admin API with `"managed": 1` and are read-only: `PAT
 
 ## How caching works
 
-Each embedding is stored under `SHA-256(model + "\x00" + input_text)`. When a request arrives:
+Each embedding is stored under the SHA-256 key described in [Cache API](#cache-api), so the same input always maps to the same entry, whichever client or device sends it. Cache hits cost nothing and never touch OpenRouter; misses are fetched, validated (one array of finite numbers per input, all the same length) and cached before the response is sent. Malformed upstream data is never cached.
 
-1. Every input string is looked up in the cache.
-2. Cache hits are returned immediately (no upstream call, no cost).
-3. Cache misses are batched and sent to OpenRouter.
-4. Results from OpenRouter are written back to the cache before responding.
-
-The response is always a correctly ordered, complete OpenAI-format embeddings list regardless of the cache hit/miss mix.
+Vectors are stored as their JSON text and spliced into responses without being re-serialised; hit counts live in a separate table so that counting a hit doesn't rewrite the vector's row.
 
 ## Budget enforcement
 
-If an API key has a `budget_usd` set, the proxy tracks cumulative upstream spend for that key. Once the budget is exceeded, further requests that require upstream calls return HTTP 429. Requests that are fully served from cache always succeed, even over budget.
+If an API key has a `budget_usd` set, the proxy tracks cumulative upstream spend for that key. Once the budget is exceeded, further requests that require upstream calls return HTTP 429 (`insufficient_quota`). Requests that are fully served from cache, or by another request's in-flight fetch, always succeed, even over budget. Spend is recorded as soon as each upstream call returns, so it counts even if the request fails afterwards.
 
 ## Data model
 

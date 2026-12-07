@@ -528,7 +528,8 @@ function renderDocs(el) {
   <h2>API Reference</h2>
   <p class="lead">Drop-in replacement for the OpenAI / OpenRouter embeddings API. Point your clients at
     <span class="inline-code">${base}</span> and add an API token in the Authorization header.
-    Responses are cached permanently — identical inputs never hit upstream twice.</p>
+    Responses are cached permanently — identical inputs never hit upstream twice.
+    The full reference is at <a href="${base}/docs.md">/docs.md</a> and <a href="${base}/openapi.json">/openapi.json</a>.</p>
 
   <h3>Authentication</h3>
   <p>All embedding requests require a Bearer token created in the <strong>API Tokens</strong> tab.</p>
@@ -543,7 +544,9 @@ function renderDocs(el) {
   <p><strong>Request body</strong></p>
   <pre><code>{
   "model": "openai/text-embedding-3-small",  // any OpenRouter embedding model
-  "input": "your text here"                  // string or array of strings
+  "input": "your text here",                 // string or array of up to 2048 strings
+  "encoding_format": "float",                // optional: "float" (default) or "base64"
+  "dimensions": 512                          // optional: shortened vectors, cached separately
 }</code></pre>
   <p><strong>Response</strong></p>
   <pre><code>{
@@ -555,15 +558,34 @@ function renderDocs(el) {
   "usage": { "prompt_tokens": 4, "total_tokens": 4 }
 }</code></pre>
   <p>Batch requests (array input) are handled per-item — cached items are returned instantly while only
-  cache misses are forwarded to OpenRouter. A token's upstream budget is only debited for the miss portion.</p>
+  cache misses are forwarded to OpenRouter, in chunks that are cached as each succeeds. Repeated inputs are
+  fetched once, and concurrent requests for the same input share one upstream call. A token's upstream budget
+  is only debited for the miss portion. <span class="inline-code">X-Cache-Hits</span> and
+  <span class="inline-code">X-Cache-Misses</span> headers report how the request was served.</p>
 
-  <h3>Error responses (text embeddings)</h3>
+  <h3>Error responses (/v1/*)</h3>
+  <p>Errors use the OpenAI format: <span class="inline-code">{"error": {"message", "type", "code"}}</span>.</p>
   <ul>
+    <li><span class="inline-code">400</span> — invalid request, or OpenRouter rejected it (<span class="inline-code">upstream_rejected_request</span>; retrying won't help)</li>
     <li><span class="inline-code">401</span> — missing or invalid API key</li>
-    <li><span class="inline-code">429</span> — upstream budget exceeded (cached inputs still work)</li>
-    <li><span class="inline-code">502</span> — OpenRouter returned an error</li>
-    <li><span class="inline-code">503</span> — no <span class="inline-code">OPENROUTER_API_KEY</span> configured on the server</li>
+    <li><span class="inline-code">429</span> — token budget exceeded (<span class="inline-code">budget_exceeded</span>; cached inputs still work) or OpenRouter rate limit (<span class="inline-code">upstream_rate_limited</span>, with <span class="inline-code">Retry-After</span>)</li>
+    <li><span class="inline-code">502</span> — OpenRouter failed or returned malformed data (retried twice first; nothing is cached)</li>
+    <li><span class="inline-code">503</span> — no <span class="inline-code">OPENROUTER_API_KEY</span>, or OpenRouter rejected the proxy's key or credits</li>
+    <li><span class="inline-code">504</span> — OpenRouter did not answer in time</li>
   </ul>
+
+  <h3>Cache API</h3>
+  <p>Hash inputs locally — hex SHA-256 of <span class="inline-code">model + "\\x00" + text</span>
+  (<span class="inline-code">model#dimensions=N</span> when using <span class="inline-code">dimensions</span>) — and ask the cache directly.
+  The cache is shared by all API keys.</p>
+  <div class="endpoint">
+    <div><span class="method post">POST</span><span class="path">/v1/cache/check</span></div>
+    <div class="desc">Which of up to 10,000 keys are cached: <span class="inline-code">{"keys":[…]}</span> → <span class="inline-code">{"cached":[…],"missing":[…]}</span>, no vectors transferred</div>
+  </div>
+  <div class="endpoint">
+    <div><span class="method post">POST</span><span class="path">/v1/cache/lookup</span></div>
+    <div class="desc">Cached vectors for up to 999 keys: <span class="inline-code">{"keys":[…],"encoding_format":"base64"}</span> → <span class="inline-code">{"hits":{key:{embedding}},"misses":[…]}</span></div>
+  </div>
 
   <h3>Immich CLIP predict</h3>
   <div class="endpoint">
@@ -590,12 +612,15 @@ function renderDocs(el) {
   "clip": [0.0231, -0.0104, 0.0387, ...]
 }</code></pre>
   <p>Visual requests also include <span class="inline-code">imageHeight</span> and <span class="inline-code">imageWidth</span> when served from the runner (omitted on cache hits).</p>
+  <p>Single CLIP tasks are cached; other tasks (e.g. facial recognition) are passed through uncached.
+  A runner that fails is marked down and the next healthy one is tried.</p>
   <p><strong>Error responses</strong></p>
   <ul>
     <li><span class="inline-code">401</span> — missing or invalid API key</li>
-    <li><span class="inline-code">400</span> — malformed body or missing fields</li>
-    <li><span class="inline-code">502</span> — runner returned an error</li>
+    <li><span class="inline-code">400</span> — malformed body or missing fields, or a runner rejected the request</li>
+    <li><span class="inline-code">502</span> — every runner failed or returned unusable data</li>
     <li><span class="inline-code">503</span> — no <span class="inline-code">IMMICH_ML_URLS</span> configured, or all runners unhealthy</li>
+    <li><span class="inline-code">504</span> — the last runner tried timed out</li>
   </ul>
 
   <h3>Models</h3>
@@ -678,7 +703,11 @@ const vectors = resp.data.map(d => d.embedding);</code></pre>
   </div>
   <div class="endpoint">
     <div><span class="method del">DELETE</span><span class="path">/admin/cache</span></div>
-    <div class="desc">Purge all cached embeddings</div>
+    <div class="desc">Purge all cached embeddings, or one model's with <span class="inline-code">?model=&lt;id&gt;</span></div>
+  </div>
+  <div class="endpoint">
+    <div><span class="method post">POST</span><span class="path">/admin/cache/delete</span></div>
+    <div class="desc">Delete the entries listed in <span class="inline-code">{"keys":[…]}</span></div>
   </div>
 </div>`;
 }
