@@ -2,16 +2,103 @@ import { createHash } from "crypto";
 import { db } from "./db";
 import { extractBearer, lookupApiKey } from "./auth";
 import { cacheKey, getCachedMany, putCached, JSON_HEADERS } from "./cache";
-import { pickRunner, hasRunners } from "./runners";
+import { candidateRunners, hasRunners, markRunnerDown } from "./runners";
+import { vectorProblem } from "./vectors";
+import { upstreamMessage } from "./upstream";
 
 type ClipEntry = {
   textual?: { modelName: string; options?: Record<string, unknown> };
   visual?: { modelName: string; options?: Record<string, unknown> };
 };
 
-type Entries = {
-  clip?: ClipEntry;
-};
+type Entries = { clip?: ClipEntry } & Record<string, unknown>;
+
+/** Per-attempt runner timeout; mutable so tests can shorten it. */
+export const runnerOptions = { timeoutMs: 30_000 };
+
+/** The runner answered with a usable 2xx reply. */
+type RunnerReply = { body: Record<string, unknown>; status: number };
+
+/** A failure the client should see, after failover was tried where it makes sense. */
+class RunnerError extends Error {
+  constructor(message: string, public readonly status: number) {
+    super(message);
+  }
+}
+
+/**
+ * POST the form to the healthy runners in turn. A runner that is unreachable,
+ * times out, answers 5xx or answers 2xx with something unusable is marked down
+ * and the next one is tried; a 4xx is the request's fault and is returned as is.
+ */
+async function callRunners(
+  form: FormData,
+  accept: (body: Record<string, unknown>) => string | null,
+): Promise<RunnerReply> {
+  const runners = candidateRunners();
+  if (runners.length === 0) throw new RunnerError("No healthy immich runners available", 503);
+
+  let last: RunnerError | null = null;
+  for (const url of runners) {
+    let res: Response;
+    try {
+      res = await fetch(`${url}/predict`, {
+        method: "POST",
+        body: form,
+        signal: AbortSignal.timeout(runnerOptions.timeoutMs),
+      });
+    } catch (e) {
+      const timedOut = (e as Error)?.name === "TimeoutError";
+      last = new RunnerError(timedOut ? `Runner ${url} timed out` : `Runner ${url} unreachable: ${(e as Error).message}`, timedOut ? 504 : 502);
+      console.error(`${last.message}; marking it down`);
+      markRunnerDown(url);
+      continue;
+    }
+
+    const text = await res.text().catch(() => "");
+    if (res.status >= 400 && res.status < 500) {
+      throw new RunnerError(`Runner rejected the request (${res.status}): ${upstreamMessage(text)}`, 400);
+    }
+
+    let problem: string | null;
+    let body: Record<string, unknown> | null = null;
+    if (!res.ok) {
+      problem = `error ${res.status}: ${upstreamMessage(text)}`;
+    } else {
+      try {
+        body = JSON.parse(text);
+        problem = typeof body === "object" && body !== null ? accept(body) : "reply is not a JSON object";
+      } catch {
+        problem = "reply is not JSON";
+      }
+    }
+    if (!problem) return { body: body!, status: res.status };
+
+    last = new RunnerError(`Runner ${url} ${problem}`, 502);
+    console.error(`${last.message}; marking it down`);
+    markRunnerDown(url);
+  }
+  throw last!;
+}
+
+/** Runner replies carry the vector as an array or as a JSON string of one. */
+function clipVector(body: Record<string, unknown>): unknown {
+  const clip = body.clip;
+  if (typeof clip !== "string") return clip;
+  try {
+    return JSON.parse(clip);
+  } catch {
+    return clip;
+  }
+}
+
+function logRequest(keyId: number, model: string, cacheHit: boolean) {
+  db.run(
+    `INSERT INTO requests (key_id, model, input_count, cache_hits, upstream_count, upstream_tokens, cost_usd)
+     VALUES (?, ?, 1, ?, ?, 0, 0)`,
+    [keyId, model, cacheHit ? 1 : 0, cacheHit ? 0 : 1],
+  );
+}
 
 export async function handleMlPredict(req: Request): Promise<Response> {
   const rawKey = extractBearer(req);
@@ -23,7 +110,7 @@ export async function handleMlPredict(req: Request): Promise<Response> {
 
   let form: FormData;
   try {
-    form = await req.formData();
+    form = await req.formData() as FormData;
   } catch {
     return jsonErr("Expected multipart/form-data body", 400);
   }
@@ -37,13 +124,33 @@ export async function handleMlPredict(req: Request): Promise<Response> {
   } catch {
     return jsonErr("entries is not valid JSON", 400);
   }
+  if (typeof entries !== "object" || entries === null || Array.isArray(entries)) {
+    return jsonErr("entries must be a JSON object", 400);
+  }
 
+  // Rebuild the form for forwarding (the original body has been consumed).
+  const upstream = new FormData();
+  for (const [k, v] of form.entries()) upstream.append(k, v);
+
+  const tasks = Object.keys(entries);
   const clip = entries.clip;
-  if (!clip) return jsonErr("Only clip tasks are supported", 400);
+  const isClipOnly = tasks.length === 1 && clip && (clip.textual || clip.visual);
 
-  const isTextual = "textual" in clip;
-  const pipelineEntry = clip.textual ?? clip.visual;
-  const modelName = pipelineEntry?.modelName ?? "unknown";
+  // Other tasks (e.g. facial recognition) are passed through uncached.
+  if (!isClipOnly) {
+    try {
+      const reply = await callRunners(upstream, () => null);
+      logRequest(apiKey.id, `immich:${tasks.join("+") || "none"}`, false);
+      return new Response(JSON.stringify(reply.body), { status: reply.status, headers: JSON_HEADERS });
+    } catch (e) {
+      if (!(e instanceof RunnerError)) throw e;
+      return jsonErr(e.message, e.status);
+    }
+  }
+
+  const isTextual = !!clip!.textual;
+  const modelName = (clip!.textual ?? clip!.visual)?.modelName;
+  if (typeof modelName !== "string" || !modelName) return jsonErr("clip entry is missing modelName", 400);
 
   // Derive cache key from model name + raw input content
   let key: string;
@@ -64,52 +171,26 @@ export async function handleMlPredict(req: Request): Promise<Response> {
   // Cache hit — return embedding only (image dimensions are not stored)
   const cached = getCachedMany([key]).get(key);
   if (cached) {
-    db.run(
-      `INSERT INTO requests (key_id, model, input_count, cache_hits, upstream_count, upstream_tokens, cost_usd)
-       VALUES (?, ?, 1, 1, 0, 0, 0)`,
-      [apiKey.id, modelName],
-    );
+    logRequest(apiKey.id, modelName, true);
     return new Response(`{"clip":${cached.json}}`, { headers: JSON_HEADERS });
   }
 
-  // Cache miss — forward to a runner
-  const runnerUrl = pickRunner();
-  if (!runnerUrl) return jsonErr("No healthy immich runners available", 503);
-
-  // Rebuild FormData (original was consumed by formData())
-  const upstream = new FormData();
-  for (const [k, v] of form.entries()) upstream.append(k, v);
-
-  let res: Response;
+  let reply: RunnerReply;
   try {
-    res = await fetch(`${runnerUrl}/predict`, {
-      method: "POST",
-      body: upstream,
-      signal: AbortSignal.timeout(30_000),
+    reply = await callRunners(upstream, body => {
+      const problem = vectorProblem(clipVector(body));
+      return problem && `returned an unusable clip embedding: ${problem}`;
     });
-  } catch (e: any) {
-    return jsonErr(`Runner error: ${e.message}`, 502);
+  } catch (e) {
+    if (!(e instanceof RunnerError)) throw e;
+    return jsonErr(e.message, e.status);
   }
 
-  if (!res.ok) {
-    const text = await res.text();
-    return jsonErr(`Runner ${res.status}: ${text}`, 502);
-  }
-
-  const body = await res.json() as { clip?: number[] | string; imageHeight?: number; imageWidth?: number };
-  if (!body.clip) return jsonErr("Runner returned no clip embedding", 502);
-
-  const embedding = Array.isArray(body.clip) ? body.clip : JSON.parse(body.clip as string);
-  putCached(key, modelName, embedding, 0);
-
-  db.run(
-    `INSERT INTO requests (key_id, model, input_count, cache_hits, upstream_count, upstream_tokens, cost_usd)
-     VALUES (?, ?, 1, 0, 1, 0, 0)`,
-    [apiKey.id, modelName],
-  );
+  putCached(key, modelName, clipVector(reply.body) as number[], 0);
+  logRequest(apiKey.id, modelName, false);
 
   // Return the full runner response (includes imageHeight/imageWidth for visual requests)
-  return Response.json(body);
+  return new Response(JSON.stringify(reply.body), { headers: JSON_HEADERS });
 }
 
 function jsonErr(message: string, status: number): Response {

@@ -20,7 +20,7 @@ export const strategy: Strategy =
 const healthIntervalMs = parseInt(process.env.IMMICH_ML_HEALTH_INTERVAL ?? "30") * 1_000;
 
 // All runners start as healthy so the first request doesn't fail before checks complete.
-const pool: Runner[] = urls.map(url => ({ url, healthy: true }));
+let pool: Runner[] = urls.map(url => ({ url, healthy: true }));
 
 let rrCursor = 0;
 
@@ -38,18 +38,33 @@ if (pool.length > 0) {
   setInterval(() => { for (const r of pool) checkRunner(r); }, healthIntervalMs);
 }
 
-export function pickRunner(): string | null {
-  const healthy = pool.filter(r => r.healthy);
-  if (healthy.length === 0) return null;
-
-  if (strategy === "round-robin") {
-    const runner = healthy[rrCursor % healthy.length];
-    rrCursor++;
-    return runner.url;
+/**
+ * Healthy runners in the order to try them: configured order for first-healthy,
+ * rotated by one per call for round-robin. Callers fail over along the list.
+ */
+export function candidateRunners(): string[] {
+  const healthy = pool.filter(r => r.healthy).map(r => r.url);
+  if (strategy === "round-robin" && healthy.length > 0) {
+    const start = rrCursor++ % healthy.length;
+    return [...healthy.slice(start), ...healthy.slice(0, start)];
   }
+  return healthy;
+}
 
-  // first-healthy: first in original configured order that is healthy
-  return pool.find(r => r.healthy)!.url;
+export function pickRunner(): string | null {
+  return candidateRunners()[0] ?? null;
+}
+
+/** Take a runner out of rotation after a failed request; the next /ping brings it back. */
+export function markRunnerDown(url: string): void {
+  const runner = pool.find(r => r.url === url);
+  if (runner) runner.healthy = false;
+}
+
+/** Replace the pool (tests only; no health checks are scheduled). */
+export function setRunnersForTest(list: string[]): void {
+  pool = list.map(url => ({ url, healthy: true }));
+  rrCursor = 0;
 }
 
 export function hasRunners(): boolean {

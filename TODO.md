@@ -30,9 +30,9 @@ Backend error handling and API review (2026-12-07). One commit per item or group
 
 ## Immich ML
 
-- [ ] Validate runner vectors before caching; non-JSON or malformed runner replies become 502
-- [ ] Runner failover: on network error, 5xx or timeout mark the runner down and retry the next healthy one
-- [ ] Pass non-CLIP tasks (e.g. facial recognition) through to the runners uncached
+- [x] Validate runner vectors before caching; non-JSON or malformed runner replies become 502
+- [x] Runner failover: on network error, 5xx or timeout mark the runner down and retry the next healthy one
+- [x] Pass non-CLIP tasks (e.g. facial recognition) through to the runners uncached
 
 ## Docs
 
