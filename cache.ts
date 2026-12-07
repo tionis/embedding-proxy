@@ -100,15 +100,26 @@ export function getCached(key: string): { embedding: number[]; tokens: number } 
 /** `json` is the vector's JSON.stringify text, stored verbatim. */
 export type CacheEntry = { key: string; model: string; json: string; tokens: number };
 
-/** Insert many entries in one transaction; existing keys are left untouched. */
+/**
+ * Insert many entries in one transaction; existing keys are left untouched.
+ * Each new entry also gets its cache_hits row (no hits yet), whose last_hit is
+ * the entry's last use: storing counts as a use, so CACHE_MAX_ENTRIES evicts
+ * entries nobody has used for longest, not the newest.
+ */
 export function putCachedMany(entries: CacheEntry[]): void {
   const insert = db.prepare(
     `INSERT INTO embeddings_cache (cache_key, model, embedding, tokens)
      VALUES (?, ?, ?, ?)
      ON CONFLICT(cache_key) DO NOTHING`
   );
+  const used = db.prepare(
+    `INSERT INTO cache_hits (cache_key, hit_count, last_hit) VALUES (?, 0, datetime('now'))
+     ON CONFLICT(cache_key) DO NOTHING`
+  );
   db.transaction(() => {
-    for (const e of entries) insert.run(e.key, e.model, e.json, e.tokens);
+    for (const e of entries) {
+      if (insert.run(e.key, e.model, e.json, e.tokens).changes > 0) used.run(e.key);
+    }
   })();
 }
 

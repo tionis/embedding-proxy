@@ -50,5 +50,5 @@ Backend error handling and API review (2026-12-07). One commit per item or group
 - [x] Budget overshoot: parallel requests all passed the check before any of them was logged; in-flight calls now reserve an estimate
 - [x] Old deployment leftovers: `HTTP-Referer` named the old Sprites host (now `OPENROUTER_APP_URL`), `start.sh` removed
 - [x] Constant-time admin key comparison; run the container as a non-root user
-- [ ] Retention: prune old `requests` rows (the totals in `usage_daily` keep the history), optional LRU limit for the cache, a way to `VACUUM`
+- [x] Retention: `REQUEST_RETENTION_DAYS` prunes old `requests` rows (totals stay in `usage_daily`), `CACHE_MAX_ENTRIES` evicts least recently used vectors, Compact database runs `VACUUM`
 - [ ] Maybe: store vectors as float32 blobs (3-5x smaller database, faster base64 responses)

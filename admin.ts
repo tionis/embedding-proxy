@@ -3,6 +3,7 @@ import { runnerStatus } from "./runners";
 import { db } from "./db";
 import { generateKey, hashKey } from "./auth";
 import { createHash, timingSafeEqual } from "crypto";
+import { databaseSize, maintenanceOptions, runMaintenance, vacuum } from "./maintenance";
 
 const ADMIN_KEY = process.env.ADMIN_KEY ?? "";
 
@@ -218,7 +219,20 @@ export async function handleAdmin(req: Request, path: string): Promise<Response>
       cache: cacheStats(),
       upstream_configured: upstreamConfigured(),
       runners: runnerStatus(),
+      database: {
+        ...databaseSize(),
+        request_retention_days: maintenanceOptions.requestRetentionDays || null,
+        cache_max_entries: maintenanceOptions.cacheMaxEntries || null,
+      },
     });
+  }
+
+  if (method === "POST" && path === "/admin/maintenance") {
+    return json(await runMaintenance());
+  }
+
+  if (method === "POST" && path === "/admin/vacuum") {
+    return json(vacuum());
   }
 
   if (method === "GET" && path === "/admin/cache") {

@@ -9,6 +9,7 @@ import { guard, preflight, internalErrorResponse, withCors } from "./http";
 import { openaiInternalError } from "./errors";
 import { installShutdown } from "./shutdown";
 import { handleHealth } from "./health";
+import { startMaintenance } from "./maintenance";
 import { db } from "./db";
 import dashboard from "./dashboard.html";
 
@@ -86,6 +87,7 @@ const server = Bun.serve({
 });
 
 installShutdown(server, db);
+startMaintenance();
 
 function modelsResponse() {
   return Response.json({

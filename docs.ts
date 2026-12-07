@@ -356,6 +356,24 @@ function buildOpenApiSpec(serverUrl: string) {
           responses: { "200": { description: "{ deleted: N }" }, "400": { description: "keys missing or invalid" }, "401": { description: "Unauthorized" } },
         },
       },
+      "/admin/maintenance": {
+        post: {
+          summary: "Prune old request rows and evict over-limit cache entries now",
+          description: "Applies REQUEST_RETENTION_DAYS and CACHE_MAX_ENTRIES, which otherwise run hourly. A no-op for limits that are not set.",
+          tags: ["Admin"],
+          security: [{ adminAuth: [] }],
+          responses: { "200": { description: "{ requests_pruned: N, cache_evicted: N }" }, "401": { description: "Unauthorized" } },
+        },
+      },
+      "/admin/vacuum": {
+        post: {
+          summary: "Compact the database file",
+          description: "Runs SQLite VACUUM, giving back the space of deleted rows. Every other request waits until it finishes; needs free disk space about the database's size.",
+          tags: ["Admin"],
+          security: [{ adminAuth: [] }],
+          responses: { "200": { description: "{ before_bytes: N, after_bytes: N }" }, "401": { description: "Unauthorized" } },
+        },
+      },
       "/health": {
         get: {
           summary: "Liveness check",

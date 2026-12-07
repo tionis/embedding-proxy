@@ -76,6 +76,7 @@
   .page-head .actions { margin-left: auto; display: flex; gap: 8px; flex-wrap: wrap; }
   .crumb { font-size: 14px; margin-bottom: 8px; }
   section { margin-top: 40px; }
+  .storage p { max-width: 72ch; }
 
   /* The overview's headline: what the cache did this month, in words */
   .lede { font-size: 24px; line-height: 1.38; font-weight: 450; letter-spacing: -0.015em; max-width: 34em; margin: 4px 0 6px; }
@@ -350,6 +351,13 @@ const pct = (part, total) => {
   if (!total) return '—';
   const p = part / total * 100;
   return (p >= 99.95 || p < 0.05 ? p.toFixed(0) : p.toFixed(1)) + '%';
+};
+const bytes = n => {
+  if (n == null) return '—';
+  const units = ['bytes', 'KB', 'MB', 'GB', 'TB'];
+  let i = 0;
+  while (n >= 1000 && i < units.length - 1) { n /= 1000; i++; }
+  return (i === 0 || n >= 100 ? Math.round(n) : n.toFixed(1)) + ' ' + units[i];
 };
 const esc = s => String(s ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[c]);
 
@@ -691,6 +699,7 @@ const pages = {
           <td class="num">${m.entries ? (m.hits / m.entries).toFixed(1) : '—'}</td>
           <td class="actions"><button class="small danger" data-action="delete-model" data-model="${esc(m.model)}">Delete</button></td>
         </tr>`).join('')}</tbody></table></div>` : ''}
+      ${storageSection(stats.database)}
       ${c.total_entries ? `<div class="zone">
         <p><strong>Delete every cached vector.</strong> <span class="quiet">Clients keep working, but each input is fetched and paid for again the next time it's requested.</span></p>
         <button class="danger" data-action="delete-all">Delete all vectors</button>
@@ -813,6 +822,23 @@ function toast(message, bad = false) {
   el.hidden = false;
   clearTimeout(toast.timer);
   toast.timer = setTimeout(() => { el.hidden = true; }, bad ? 6000 : 3000);
+}
+
+function storageSection(d) {
+  if (!d) return '';
+  const free = d.free_bytes > 0 && d.free_bytes >= d.size_bytes * 0.01;
+  const retention = d.request_retention_days
+    ? `Request rows older than ${num(d.request_retention_days)} days are deleted; the daily totals behind the charts stay.`
+    : 'Request rows are kept forever. The charts only need the daily totals, so <code>REQUEST_RETENTION_DAYS</code> can delete old rows.';
+  const limit = d.cache_max_entries
+    ? `The cache keeps at most ${num(d.cache_max_entries)} vectors and drops the ones used least recently.`
+    : 'The cache has no size limit; <code>CACHE_MAX_ENTRIES</code> sets one.';
+  return `<section class="storage">
+    <h2>Storage</h2>
+    <p>The database file is <strong>${bytes(d.size_bytes)}</strong>${free ? `, <strong>${bytes(d.free_bytes)}</strong> of it space left by deleted rows that compacting gives back` : ''}.</p>
+    <p class="quiet">${retention} ${limit}</p>
+    ${free ? '<p><button data-action="vacuum">Compact database</button></p>' : ''}
+  </section>`;
 }
 
 function confirmDialog({ title, body, ok }) {
@@ -939,6 +965,24 @@ document.addEventListener('click', async e => {
         })) return;
         const res = await api('DELETE', '/cache');
         toast(`Deleted ${num(res.deleted)} vectors`);
+        render({ quiet: true });
+        break;
+      }
+      case 'vacuum': {
+        if (!await confirmDialog({
+          title: 'Compact the database?',
+          body: 'The database file is rewritten without its free space. Every request waits until it finishes, which can take a minute for a large database, and it needs free disk space about the size of the database.',
+          ok: 'Compact database',
+        })) return;
+        b.disabled = true;
+        b.textContent = 'Compacting…';
+        try {
+          const res = await api('POST', '/vacuum');
+          toast(`Compacted: ${bytes(res.before_bytes)} → ${bytes(res.after_bytes)}`);
+        } finally {
+          b.disabled = false;
+          b.textContent = 'Compact database';
+        }
         render({ quiet: true });
         break;
       }

@@ -61,7 +61,7 @@ describe("/v1/cache/check", () => {
     putCached("c", "m", [3], 1);
     const res = await post(handleCacheCheck, { keys: ["c", "b", "a", "c"] });
     expect(await res.json()).toEqual({ cached: ["c", "a"], missing: ["b"] });
-    expect(db.query("SELECT COUNT(*) AS n FROM cache_hits").get()).toEqual({ n: 0 });
+    expect(db.query("SELECT SUM(hit_count) AS n FROM cache_hits").get()).toEqual({ n: 0 });
     expect(db.query("SELECT COUNT(*) AS n FROM requests").get()).toEqual({ n: 0 });
   });
 

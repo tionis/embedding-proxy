@@ -41,7 +41,7 @@ describe("migrate", () => {
     expect(old.query("SELECT name, managed FROM api_keys").all()).toEqual([{ name: "legacy", managed: 0 }]);
   });
 
-  test("moves hit statistics into cache_hits, preserving counts", () => {
+  test("moves hit statistics into cache_hits, preserving counts, and dates cold entries by creation", () => {
     const old = new Database(":memory:");
     old.run(`CREATE TABLE embeddings_cache (
       cache_key TEXT PRIMARY KEY, model TEXT NOT NULL, embedding BLOB NOT NULL,
@@ -56,6 +56,7 @@ describe("migrate", () => {
     migrate(old); // idempotent: no duplicate copy
 
     expect(old.query("SELECT * FROM cache_hits ORDER BY cache_key").all()).toEqual([
+      { cache_key: "cold", hit_count: 0, last_hit: "2026-01-01 00:00:00" },
       { cache_key: "hit", hit_count: 4, last_hit: "2026-02-01 00:00:00" },
       { cache_key: "nolast", hit_count: 2, last_hit: "2026-01-01 00:00:00" },
     ]);

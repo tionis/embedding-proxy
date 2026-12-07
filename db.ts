@@ -104,6 +104,28 @@ export function migrate(target: Database) {
   }
 
   migrateSummaries(target);
+  migrateLastUse(target);
+}
+
+/**
+ * Every cache entry has a cache_hits row whose last_hit is its last use, indexed so
+ * that the least recently used entries can be found without reading the vectors.
+ * Entries stored before this had a row only once hit; they get one dated when they
+ * were stored. Runs once: the index marks it done.
+ */
+function migrateLastUse(target: Database) {
+  const exists = (type: string, name: string) =>
+    !!target.query("SELECT 1 FROM sqlite_master WHERE type = ? AND name = ?").get(type, name);
+  if (!exists("table", "embeddings_cache") || !exists("table", "cache_hits")) return;
+  if (exists("index", "idx_cache_hits_last_hit")) return;
+  target.transaction(() => {
+    target.run(`
+      INSERT INTO cache_hits (cache_key, hit_count, last_hit)
+      SELECT cache_key, 0, created_at FROM embeddings_cache
+      WHERE cache_key NOT IN (SELECT cache_key FROM cache_hits)
+    `);
+    target.run("CREATE INDEX idx_cache_hits_last_hit ON cache_hits(last_hit)");
+  })();
 }
 
 /**

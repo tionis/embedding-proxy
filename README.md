@@ -43,6 +43,8 @@ Server starts on port `8080` by default. Open `http://localhost:8080/` for the a
 | `OPENROUTER_APP_URL` | No | — | Sent to OpenRouter as `HTTP-Referer`, which its dashboard uses to attribute usage to this app |
 | `OPENROUTER_TIMEOUT_MS` | No | `60000` | Timeout per OpenRouter attempt, in milliseconds |
 | `SHUTDOWN_TIMEOUT_MS` | No | `9000` | On SIGTERM, how long to let in-flight requests finish before exiting. Keep it below the container stop timeout (10 s by default); raise both together if needed. |
+| `REQUEST_RETENTION_DAYS` | No | — | Delete per-request log rows older than this many days. The daily totals behind the dashboard and budgets are kept. Unset keeps rows forever |
+| `CACHE_MAX_ENTRIES` | No | — | Keep at most this many cached vectors, evicting the least recently used. Unset means no limit |
 | `MANAGED_KEYS_FILE` | No | — | JSON file of API keys declared by SHA-256 hash, reconciled on startup (see [Managed keys](#managed-keys)) |
 
 ## API
@@ -194,7 +196,7 @@ All admin endpoints require `Authorization: Bearer <ADMIN_KEY>`.
 
 | Method | Path | Description |
 |---|---|---|
-| `GET` | `/admin/stats` | Usage totals, last 30 days and per model; cache summary; whether OpenRouter is configured; runner health |
+| `GET` | `/admin/stats` | Usage totals, last 30 days and per model; cache summary; whether OpenRouter is configured; runner health; database size, free space and retention settings |
 | `GET` | `/admin/tokens` | List all API keys with usage stats |
 | `POST` | `/admin/tokens` | Create a new API key; returns `{id, key, prefix, name}` |
 | `GET` | `/admin/tokens/:id` | Get a key with its totals, per-model breakdown and last 30 days |
@@ -204,6 +206,8 @@ All admin endpoints require `Authorization: Bearer <ADMIN_KEY>`.
 | `DELETE` | `/admin/cache` | Flush the entire embedding cache |
 | `DELETE` | `/admin/cache?model=<id>` | Delete one model's entries (all `dimensions` variants) |
 | `POST` | `/admin/cache/delete` | Delete the entries listed in `{"keys": [...]}` |
+| `POST` | `/admin/maintenance` | Apply `REQUEST_RETENTION_DAYS` and `CACHE_MAX_ENTRIES` now instead of at the next hourly run; returns `{requests_pruned, cache_evicted}` |
+| `POST` | `/admin/vacuum` | Compact the database file (SQLite `VACUUM`); returns `{before_bytes, after_bytes}`. Blocks other requests while it runs |
 
 #### Create a key
 
@@ -265,8 +269,17 @@ SQLite database with these tables:
 - **`api_keys`** — hashed key, name, enabled flag, optional USD budget, `managed` flag (declared in `MANAGED_KEYS_FILE`)
 - **`requests`** — one row per API call: input count, cache hits, upstream tokens, cost in USD
 - **`embeddings_cache`** — the actual cached vectors, as compact JSON text
-- **`cache_hits`** — hit count and last-hit time per cache entry, kept apart so counting a hit doesn't rewrite the vector's row
+- **`cache_hits`** — hit count and last use per cache entry (storing counts as a use), kept apart so counting a hit doesn't rewrite the vector's row; `CACHE_MAX_ENTRIES` evicts by last use
 - **`usage_daily`** and **`cache_stats`** — running totals per key, model and day, and per cached model. SQLite triggers update them on every write; the dashboard and budget checks read them instead of scanning `requests` and `embeddings_cache`, so they stay instant as those grow
+
+## Retention
+
+Two tables grow without bound: `requests` gets a row per API call, and `embeddings_cache` a vector (about 30 KB for 1536 dimensions) per distinct input. Both limits are off by default:
+
+- `REQUEST_RETENTION_DAYS` deletes old request rows. Nothing visible is lost: the dashboard, the per-key statistics and budgets read the daily totals in `usage_daily`, which are kept.
+- `CACHE_MAX_ENTRIES` caps the cache. Entries are evicted least recently used first; an entry counts as used when it is stored and whenever it is served. Evicted inputs are fetched and paid for again when next requested.
+
+Both run a few seconds after startup and then hourly, in small batches so requests keep being served, or at once via `POST /admin/maintenance`. Deleting rows leaves free pages inside the database file rather than shrinking it; the Cache page shows how much, and **Compact database** (`POST /admin/vacuum`) gives the space back. Compacting blocks every request while it runs (about 6 s for a 600 MB database) and needs free disk space about the size of the database.
 
 ## Docker
 
