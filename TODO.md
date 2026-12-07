@@ -48,7 +48,7 @@ Backend error handling and API review (2026-12-07). One commit per item or group
 - [ ] Pin the Bun version in the Dockerfile and CI; consider versioned image tags
 - [ ] Bump GitHub Actions to versions that don't run on the deprecated Node 20
 - [ ] Budget overshoot: parallel requests all pass the check before any of them is logged; reserve an estimate per in-flight upstream call
-- [ ] Old deployment leftovers: `HTTP-Referer` still names `embeddings-nuj.sprites.app`, `start.sh` uses Sprites paths
+- [x] Old deployment leftovers: `HTTP-Referer` named the old Sprites host (now `OPENROUTER_APP_URL`), `start.sh` removed
 - [ ] Constant-time admin key comparison; run the container as a non-root user
 - [ ] Retention: prune old `requests` rows (the totals in `usage_daily` keep the history), optional LRU limit for the cache, a way to `VACUUM`
 - [ ] Maybe: store vectors as float32 blobs (3-5x smaller database, faster base64 responses)

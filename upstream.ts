@@ -100,7 +100,9 @@ async function fetchOnce(model: string, inputs: string[], opts: EmbeddingOptions
       headers: {
         "Content-Type": "application/json",
         "Authorization": `Bearer ${process.env.OPENROUTER_API_KEY ?? ""}`,
-        "HTTP-Referer": "https://embeddings-nuj.sprites.app",
+        // OpenRouter's app attribution: optional, and only this deployment knows its URL.
+        "X-Title": "embedding-proxy",
+        ...(process.env.OPENROUTER_APP_URL ? { "HTTP-Referer": process.env.OPENROUTER_APP_URL } : {}),
       },
       body: JSON.stringify({ model, input: inputs, ...(opts.dimensions !== undefined ? { dimensions: opts.dimensions } : {}) }),
     });

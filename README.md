@@ -40,6 +40,7 @@ Server starts on port `8080` by default. Open `http://localhost:8080/` for the a
 | `IMMICH_ML_HEALTH_INTERVAL` | No | `30` | Seconds between runner `/ping` health checks |
 | `PORT` | No | `8080` | Port to listen on |
 | `DB_PATH` | No | `./data.db` | Path to the SQLite database file |
+| `OPENROUTER_APP_URL` | No | — | Sent to OpenRouter as `HTTP-Referer`, which its dashboard uses to attribute usage to this app |
 | `OPENROUTER_TIMEOUT_MS` | No | `60000` | Timeout per OpenRouter attempt, in milliseconds |
 | `SHUTDOWN_TIMEOUT_MS` | No | `9000` | On SIGTERM, how long to let in-flight requests finish before exiting. Keep it below the container stop timeout (10 s by default); raise both together if needed. |
 | `MANAGED_KEYS_FILE` | No | — | JSON file of API keys declared by SHA-256 hash, reconciled on startup (see [Managed keys](#managed-keys)) |
