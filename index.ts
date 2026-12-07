@@ -7,6 +7,8 @@ import { strategy, runnerStatus } from "./runners";
 import { applyManagedKeysFile } from "./managed-keys";
 import { guard, preflight, internalErrorResponse, withCors } from "./http";
 import { openaiInternalError } from "./errors";
+import { installShutdown } from "./shutdown";
+import { db } from "./db";
 import dashboard from "./dashboard.html";
 
 const PORT = parseInt(process.env.PORT ?? "8080");
@@ -31,7 +33,7 @@ if (MANAGED_KEYS_FILE) {
   }
 }
 
-Bun.serve({
+const server = Bun.serve({
   port: PORT,
   // Production mode: no HTML error overlay, minified dashboard bundle.
   development: false,
@@ -78,6 +80,8 @@ Bun.serve({
     return withCors(internalErrorResponse());
   },
 });
+
+installShutdown(server, db);
 
 function modelsResponse() {
   return Response.json({
