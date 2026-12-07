@@ -1,5 +1,5 @@
 import { describe, test, expect, beforeEach } from "bun:test";
-import { hashKey, generateKey, extractBearer, lookupApiKey, checkBudget } from "../auth";
+import { hashKey, generateKey, extractBearer, lookupApiKey, checkBudget, reserveBudget, estimateUpstreamCost } from "../auth";
 import { db } from "../db";
 import { resetDb } from "./setup";
 
@@ -119,12 +119,12 @@ describe("checkBudget", () => {
 
   test("ok=true and spent=0 for a new key with no budget", () => {
     const id = insertKey(null);
-    expect(checkBudget(id, null)).toEqual({ ok: true, spent: 0 });
+    expect(checkBudget(id, null)).toEqual({ ok: true, spent: 0, reserved: 0 });
   });
 
   test("ok=true and spent=0 for a new key with a budget", () => {
     const id = insertKey(5.0);
-    expect(checkBudget(id, 5.0)).toEqual({ ok: true, spent: 0 });
+    expect(checkBudget(id, 5.0)).toEqual({ ok: true, spent: 0, reserved: 0 });
   });
 
   test("ok=true when spend is below the budget", () => {
@@ -151,5 +151,45 @@ describe("checkBudget", () => {
     const result = checkBudget(id, 0.8);
     expect(result.ok).toBe(false);
     expect(result.spent).toBeCloseTo(0.9);
+  });
+});
+
+describe("budget reservations", () => {
+  beforeEach(resetDb);
+
+  function insertKey(budgetUsd: number | null): number {
+    const r = db.run(
+      "INSERT INTO api_keys (key_hash, key_prefix, name, budget_usd) VALUES (?, ?, ?, ?)",
+      [Math.random().toString(), "pfx...", "t", budgetUsd],
+    );
+    return Number(r.lastInsertRowid);
+  }
+
+  test("reserved amounts count against the budget until released", () => {
+    const id = insertKey(1.0);
+    const release = reserveBudget(id, 0.6);
+    const second = reserveBudget(id, 0.5);
+    expect(checkBudget(id, 1.0)).toMatchObject({ ok: false, spent: 0 });
+    expect(checkBudget(id, 1.0).reserved).toBeCloseTo(1.1);
+    second();
+    second(); // releasing twice is harmless
+    expect(checkBudget(id, 1.0).ok).toBe(true);
+    expect(checkBudget(id, 1.0).reserved).toBeCloseTo(0.6);
+    release();
+    expect(checkBudget(id, 1.0)).toEqual({ ok: true, spent: 0, reserved: 0 });
+  });
+
+  test("estimates cost from the average price paid for the model", () => {
+    const id = insertKey(null);
+    expect(estimateUpstreamCost("m", ["abcd"])).toBe(0); // never paid for
+    db.run(
+      `INSERT INTO requests (key_id, model, input_count, cache_hits, upstream_count, upstream_tokens, cost_usd)
+       VALUES (?, 'm', 1, 0, 1, 100, 0.01)`,
+      [id],
+    );
+    // $0.0001 per token; 8 characters ≈ 2 tokens, and every input counts at least one
+    expect(estimateUpstreamCost("m", ["abcdefgh"])).toBeCloseTo(0.0002, 10);
+    expect(estimateUpstreamCost("m", ["", "a"])).toBeCloseTo(0.0002, 10);
+    expect(estimateUpstreamCost("other", ["abcdefgh"])).toBe(0);
   });
 });

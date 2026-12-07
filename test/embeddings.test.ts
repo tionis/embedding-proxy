@@ -286,6 +286,52 @@ describe("budget enforcement", () => {
     expect((await res.json() as any).data[0].embedding).toEqual([9, 8, 7]);
   });
 
+  test("parallel requests can't all pass the check before the first is logged", async () => {
+    // $0.009 spent at $0.001 per token, $0.01 limit: room for one more small call.
+    const { id, raw } = insertKey("limited", 0.01);
+    db.run(
+      "INSERT INTO requests (key_id, model, input_count, cache_hits, upstream_count, upstream_tokens, cost_usd) VALUES (?, ?, 1, 0, 1, 9, 0.009)",
+      [id, "m"],
+    );
+
+    // The upstream call hangs until released.
+    const gate = Promise.withResolvers<void>();
+    let calls = 0;
+    (globalThis as { fetch: unknown }).fetch = async () => {
+      calls++;
+      await gate.promise;
+      return Response.json({ data: [{ embedding: [0.1], index: 0 }], usage: { total_tokens: 2, cost: 0.0005 } });
+    };
+
+    const first = handleEmbeddings(embReq(raw, { model: "m", input: "first input" }));
+    await Bun.sleep(5);
+    // ~3 tokens ≈ $0.003 is reserved by the first request: 0.009 + 0.003 ≥ 0.01
+    const second = await handleEmbeddings(embReq(raw, { model: "m", input: "second input" }));
+    expect(second.status).toBe(429);
+    expect((await second.json() as any).error.message).toContain("for requests in progress");
+    expect(calls).toBe(1);
+
+    gate.resolve();
+    expect((await first).status).toBe(200);
+
+    // Logged and released: $0.0095 spent leaves room again.
+    const third = await handleEmbeddings(embReq(raw, { model: "m", input: "third input" }));
+    expect(third.status).toBe(200);
+  });
+
+  test("the reservation is released when the upstream call fails", async () => {
+    const { id, raw } = insertKey("limited", 0.01);
+    db.run(
+      "INSERT INTO requests (key_id, model, input_count, cache_hits, upstream_count, upstream_tokens, cost_usd) VALUES (?, ?, 1, 0, 1, 9, 0.009)",
+      [id, "m"],
+    );
+    (globalThis as { fetch: unknown }).fetch = async () => new Response("bad", { status: 400 });
+    expect((await handleEmbeddings(embReq(raw, { model: "m", input: "fails" }))).status).toBe(400);
+
+    mockUpstream([0.1]);
+    expect((await handleEmbeddings(embReq(raw, { model: "m", input: "works" }))).status).toBe(200);
+  });
+
   test("unlimited budget (null) always allows upstream calls", async () => {
     const { raw } = insertKey("unlimited", null);
     mockUpstream([0.1]);

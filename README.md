@@ -256,6 +256,8 @@ Vectors are stored as their JSON text and spliced into responses without being r
 
 If an API key has a `budget_usd` set, the proxy tracks cumulative upstream spend for that key. Once the budget is exceeded, further requests that require upstream calls return HTTP 429 (`insufficient_quota`). Requests that are fully served from cache, or by another request's in-flight fetch, always succeed, even over budget. Spend is recorded as soon as each upstream call returns, so it counts even if the request fails afterwards.
 
+While a key's upstream call is in flight, its estimated cost (about four characters per token, at the average price paid for that model so far) counts against the key's budget, so parallel requests from a key near its limit can't all pass the check before the first is logged. A key can still go over its budget by the cost of the last request let through.
+
 ## Data model
 
 SQLite database with these tables:

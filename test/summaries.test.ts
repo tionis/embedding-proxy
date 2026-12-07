@@ -77,7 +77,7 @@ describe("running totals", () => {
     const a = addKey("a");
     logRequest(a, "m1", "2026-01-01", 0.25);
     logRequest(a, "m1", "2026-01-03", 0.5);
-    expect(checkBudget(a, 1)).toEqual({ ok: true, spent: 0.75 });
+    expect(checkBudget(a, 1)).toEqual({ ok: true, spent: 0.75, reserved: 0 });
     expect(checkBudget(a, 0.75).ok).toBe(false);
 
     const tokens = await (await admin("GET", "/admin/tokens")).json() as any[];

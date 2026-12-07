@@ -1,6 +1,6 @@
 import { db } from "./db";
 import { apiError } from "./errors";
-import { extractBearer, lookupApiKey, checkBudget } from "./auth";
+import { extractBearer, lookupApiKey, checkBudget, reserveBudget, estimateUpstreamCost } from "./auth";
 import { fetchEmbeddings, upstreamConfigured, UpstreamError, type UpstreamResult } from "./upstream";
 import {
   cacheKey, keyModel, canonicalModel, getCachedMany, putCachedMany, parseEncodingFormat, renderEmbedding,
@@ -131,19 +131,25 @@ export async function handleEmbeddings(req: Request): Promise<Response> {
     else own.set(k, text);
   }
 
-  // Budget check — only matters if this request has to pay for upstream calls
+  // Budget check — only matters if this request has to pay for upstream calls.
+  // Calls still in flight count with their estimated cost until they are logged.
+  let releaseBudget = () => {};
   if (own.size > 0) {
     const budget = checkBudget(apiKey.id, apiKey.budget_usd);
     if (!budget.ok) {
+      const reserved = budget.reserved > 0 ? `, ~$${budget.reserved.toFixed(6)} more for requests in progress` : "";
       return apiError(
         429,
-        `Upstream budget exceeded ($${budget.spent.toFixed(6)} spent / $${apiKey.budget_usd!.toFixed(2)} limit). ` +
+        `Upstream budget exceeded ($${budget.spent.toFixed(6)} spent${reserved} / $${apiKey.budget_usd!.toFixed(2)} limit). ` +
         `Cached inputs are still served — retry with already-cached content.`,
         "insufficient_quota",
         "budget_exceeded",
       );
     }
     if (!upstreamConfigured()) return apiError(503, "No OPENROUTER_API_KEY configured");
+    if (apiKey.budget_usd !== null) {
+      releaseBudget = reserveBudget(apiKey.id, estimateUpstreamCost(model, own.values()));
+    }
   }
 
   // Claim our keys before the first await, so concurrent requests join instead of refetching.
@@ -210,11 +216,16 @@ export async function handleEmbeddings(req: Request): Promise<Response> {
     // from the cache or a concurrent request's fetch are hits; failed ones count as neither.
     const served = keys.filter(k => cached.has(k) || fetched.has(k) || shared.has(k)).length;
     const hits = served - fetched.size;
-    db.run(
-      `INSERT INTO requests (key_id, model, input_count, cache_hits, upstream_count, upstream_tokens, cost_usd)
-       VALUES (?, ?, ?, ?, ?, ?, ?)`,
-      [apiKey.id, model, inputs.length, hits, fetched.size, upstream_tokens, cost_usd]
-    );
+    try {
+      db.run(
+        `INSERT INTO requests (key_id, model, input_count, cache_hits, upstream_count, upstream_tokens, cost_usd)
+         VALUES (?, ?, ?, ?, ?, ?, ?)`,
+        [apiKey.id, model, inputs.length, hits, fetched.size, upstream_tokens, cost_usd]
+      );
+    } finally {
+      // The actual cost is logged now (in the same tick), so the estimate can go.
+      releaseBudget();
+    }
   }
 
   await joinedDone;
