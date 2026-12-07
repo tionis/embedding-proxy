@@ -3,6 +3,13 @@ import { vectorProblem } from "./vectors";
 
 const OPENROUTER_URL = "https://openrouter.ai/api/v1/embeddings";
 
+/** Tunables; mutable so tests can shorten them. */
+export const upstreamOptions = {
+  timeoutMs: parseInt(process.env.OPENROUTER_TIMEOUT_MS ?? "60000"),
+  retries: 2,          // extra attempts after the first, for transient failures only
+  backoffMs: 250,      // first retry delay; quadruples each time
+};
+
 export function upstreamConfigured(): boolean {
   return !!process.env.OPENROUTER_API_KEY;
 }
@@ -23,6 +30,8 @@ export class UpstreamError extends Error {
     public readonly type: ErrorType = "upstream_error",
     public readonly code: string | null = "upstream_error",
     public readonly retryAfter: string | null = null,
+    /** Worth trying again: network errors, timeouts and 5xx. */
+    public readonly retryable = false,
   ) {
     super(message);
     this.name = "UpstreamError";
@@ -63,13 +72,28 @@ export function mapUpstreamStatus(status: number, message: string, retryAfter: s
   if (status === 401 || status === 403) {
     return new UpstreamError(`OpenRouter rejected the proxy's credentials: ${message}`, 503, "upstream_error", "upstream_auth_failed");
   }
-  return new UpstreamError(`OpenRouter error ${status}: ${message}`, 502);
+  return new UpstreamError(`OpenRouter error ${status}: ${message}`, 502, "upstream_error", "upstream_error", null, status >= 500);
 }
 
+/** Call OpenRouter, retrying transient failures with exponential backoff. */
 export async function fetchEmbeddings(model: string, inputs: string[]): Promise<UpstreamResult> {
+  for (let attempt = 0; ; attempt++) {
+    try {
+      return await fetchOnce(model, inputs);
+    } catch (err) {
+      if (!(err instanceof UpstreamError) || !err.retryable || attempt >= upstreamOptions.retries) throw err;
+      console.warn(`OpenRouter attempt ${attempt + 1} failed, retrying: ${err.message}`);
+      await Bun.sleep(upstreamOptions.backoffMs * 4 ** attempt);
+    }
+  }
+}
+
+async function fetchOnce(model: string, inputs: string[]): Promise<UpstreamResult> {
+  const signal = AbortSignal.timeout(upstreamOptions.timeoutMs);
   let res: Response;
   try {
     res = await fetch(OPENROUTER_URL, {
+      signal,
       method: "POST",
       headers: {
         "Content-Type": "application/json",
@@ -79,7 +103,7 @@ export async function fetchEmbeddings(model: string, inputs: string[]): Promise<
       body: JSON.stringify({ model, input: inputs }),
     });
   } catch (err) {
-    throw new UpstreamError(`OpenRouter unreachable: ${(err as Error).message}`);
+    throw networkError(err);
   }
 
   if (!res.ok) {
@@ -97,7 +121,8 @@ export async function fetchEmbeddings(model: string, inputs: string[]): Promise<
   };
   try {
     body = await res.json();
-  } catch {
+  } catch (err) {
+    if (signal.aborted) throw networkError(err);
     throw new UpstreamError("OpenRouter returned a non-JSON response");
   }
 
@@ -110,6 +135,16 @@ export async function fetchEmbeddings(model: string, inputs: string[]): Promise<
   const cost_usd = body?.usage?.cost ?? headerCost;
   const tokens = body?.usage?.total_tokens ?? 0;
   return { embeddings: parseData(body?.data, inputs.length), tokens, cost_usd };
+}
+
+function networkError(err: unknown): UpstreamError {
+  if ((err as Error)?.name === "TimeoutError") {
+    return new UpstreamError(
+      `OpenRouter did not respond within ${upstreamOptions.timeoutMs / 1000} s`,
+      504, "upstream_error", "upstream_timeout", null, true,
+    );
+  }
+  return new UpstreamError(`OpenRouter unreachable: ${(err as Error)?.message}`, 502, "upstream_error", "upstream_error", null, true);
 }
 
 /** Check the data array: one valid vector per input, indexed 0..n-1, all the same length. */

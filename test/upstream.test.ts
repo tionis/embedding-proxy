@@ -1,5 +1,5 @@
 import { describe, test, expect, beforeEach, afterEach } from "bun:test";
-import { fetchEmbeddings, UpstreamError, upstreamMessage } from "../upstream";
+import { fetchEmbeddings, UpstreamError, upstreamMessage, upstreamOptions } from "../upstream";
 import { vectorProblem } from "../vectors";
 import { handleEmbeddings } from "../embeddings";
 import { db } from "../db";
@@ -137,5 +137,58 @@ describe("upstreamMessage", () => {
     const m = upstreamMessage("a  b\n" + "x".repeat(1000));
     expect(m.startsWith("a b x")).toBe(true);
     expect(m.length).toBeLessThanOrEqual(301);
+  });
+});
+
+describe("timeout and retries", () => {
+  const ok = () => Response.json({ data: [item(0, [1])], usage: {} });
+
+  function script(steps: (() => Response | Promise<Response>)[]) {
+    let calls = 0;
+    globalThis.fetch = (async () => steps[Math.min(calls++, steps.length - 1)]()) as unknown as typeof fetch;
+    return () => calls;
+  }
+
+  test("retries network errors and 5xx, then succeeds", async () => {
+    const calls = script([() => { throw new TypeError("ECONNRESET"); }, () => new Response("busy", { status: 503 }), ok]);
+    expect((await fetchEmbeddings("m", ["a"])).embeddings).toEqual([[1]]);
+    expect(calls()).toBe(3);
+  });
+
+  test("gives up after the configured retries", async () => {
+    const calls = script([() => new Response("busy", { status: 500 })]);
+    expect(await fetchEmbeddings("m", ["a"]).catch(e => e)).toMatchObject({ status: 502 });
+    expect(calls()).toBe(1 + upstreamOptions.retries);
+  });
+
+  for (const status of [400, 401, 402, 429]) {
+    test(`does not retry ${status}`, async () => {
+      const calls = script([() => new Response("{}", { status }), ok]);
+      await fetchEmbeddings("m", ["a"]).catch(() => {});
+      expect(calls()).toBe(1);
+    });
+  }
+
+  test("does not retry malformed data (it may already be billed)", async () => {
+    const calls = script([() => Response.json({ data: [item(0, "AAAA")] }), ok]);
+    await fetchEmbeddings("m", ["a"]).catch(() => {});
+    expect(calls()).toBe(1);
+  });
+
+  test("times out a hung call with 504 and retries it", async () => {
+    const saved = upstreamOptions.timeoutMs;
+    upstreamOptions.timeoutMs = 30;
+    try {
+      let calls = 0;
+      globalThis.fetch = ((_url: string, init: RequestInit) => {
+        calls++;
+        return new Promise((_, reject) => init.signal!.addEventListener("abort", () => reject(init.signal!.reason)));
+      }) as unknown as typeof fetch;
+      const err = await fetchEmbeddings("m", ["a"]).catch(e => e);
+      expect(err).toMatchObject({ status: 504, code: "upstream_timeout" });
+      expect(calls).toBe(1 + upstreamOptions.retries);
+    } finally {
+      upstreamOptions.timeoutMs = saved;
+    }
   });
 });

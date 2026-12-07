@@ -1,4 +1,8 @@
 import { db } from "../db";
+import { upstreamOptions } from "../upstream";
+
+// Keep retry backoff out of test run time.
+upstreamOptions.backoffMs = 1;
 
 /** Wipe all rows between tests for isolation. */
 export function resetDb() {
