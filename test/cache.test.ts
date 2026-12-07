@@ -114,7 +114,7 @@ describe("getCachedMany / putCachedMany", () => {
     ]);
     const found = getCachedMany(["a", "missing", "b"]);
     expect([...found.keys()].sort()).toEqual(["a", "b"]);
-    expect(found.get("b")).toEqual({ json: "[2]", tokens: 2 });
+    expect(found.get("b")).toEqual({ json: "[2]", tokens: 2, model: "m" });
     expect(hits("a")!.hit_count).toBe(1);
     expect(hits("a")!.last_hit).not.toBeNull();
   });

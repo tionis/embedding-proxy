@@ -1,7 +1,5 @@
 import { db } from "./db";
-import { apiError } from "./errors";
 import { createHash } from "crypto";
-import { extractBearer, lookupApiKey } from "./auth";
 
 export function cacheKey(model: string, input: string): string {
   return createHash("sha256").update(model + "\x00" + input).digest("hex");
@@ -29,7 +27,7 @@ export function canonicalModel(model: string): string {
 
 // Vectors are stored as their compact JSON array text, so a cache hit can be
 // spliced into a response without being parsed and re-serialised.
-export type CachedEmbedding = { json: string; tokens: number };
+export type CachedEmbedding = { json: string; tokens: number; model: string };
 
 export const JSON_HEADERS = { "Content-Type": "application/json;charset=utf-8" };
 
@@ -69,11 +67,11 @@ export function getCachedMany(keys: string[]): Map<string, CachedEmbedding> {
   db.transaction(() => {
     for (let i = 0; i < unique.length; i += CHUNK) {
       const chunk = unique.slice(i, i + CHUNK);
-      const rows = db.query<{ cache_key: string; embedding: string; tokens: number }, string[]>(
-        `SELECT cache_key, embedding, tokens FROM embeddings_cache
+      const rows = db.query<{ cache_key: string; embedding: string; tokens: number; model: string }, string[]>(
+        `SELECT cache_key, embedding, tokens, model FROM embeddings_cache
          WHERE cache_key IN (${chunk.map(() => "?").join(", ")})`
       ).all(...chunk);
-      for (const r of rows) found.set(r.cache_key, { json: r.embedding, tokens: r.tokens });
+      for (const r of rows) found.set(r.cache_key, { json: r.embedding, tokens: r.tokens, model: r.model });
     }
 
     const hitKeys = [...found.keys()];
@@ -118,42 +116,16 @@ export function putCached(key: string, model: string, embedding: number[], token
   putCachedMany([{ key, model, json: JSON.stringify(embedding), tokens }]);
 }
 
-export async function handleCacheLookup(req: Request): Promise<Response> {
-  const rawKey = extractBearer(req);
-  if (!rawKey) return apiError(401, "Missing Authorization header");
-  const apiKey = lookupApiKey(rawKey);
-  if (!apiKey) return apiError(401, "Invalid or disabled API key");
-
-  let body: { keys?: unknown };
-  try {
-    body = await req.json() as typeof body;
-  } catch {
-    return apiError(400, "Invalid JSON body");
+/** Which of `keys` are cached, without reading vectors or counting hits. */
+export function existingKeys(keys: string[]): Set<string> {
+  const unique = [...new Set(keys)];
+  const found = new Set<string>();
+  for (let i = 0; i < unique.length; i += CHUNK) {
+    const chunk = unique.slice(i, i + CHUNK);
+    const rows = db.query<{ cache_key: string }, string[]>(
+      `SELECT cache_key FROM embeddings_cache WHERE cache_key IN (${chunk.map(() => "?").join(", ")})`
+    ).all(...chunk);
+    for (const r of rows) found.add(r.cache_key);
   }
-
-  if (!Array.isArray(body.keys) || body.keys.length === 0) {
-    return apiError(400, "keys must be a non-empty array of cache key strings");
-  }
-  if (body.keys.length > 999) {
-    return apiError(400, "keys must contain at most 999 entries — split into smaller batches");
-  }
-  const keys: string[] = body.keys.map(String);
-
-  const found = getCachedMany(keys);
-
-  // Built as a string so cached vectors are spliced in without re-serialising.
-  const hits: string[] = [];
-  const misses: string[] = [];
-  const seen = new Set<string>();
-  for (const key of keys) {
-    const hit = found.get(key);
-    if (!hit) misses.push(key);
-    else if (!seen.has(key)) {
-      seen.add(key);
-      hits.push(`${JSON.stringify(key)}:{"object":"embedding","embedding":${hit.json}}`);
-    }
-  }
-
-  return new Response(`{"hits":{${hits.join(",")}},"misses":${JSON.stringify(misses)}}`, { headers: JSON_HEADERS });
+  return found;
 }
-

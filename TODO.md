@@ -23,9 +23,9 @@ Backend error handling and API review (2026-12-07). One commit per item or group
 
 ## Cache API
 
-- [ ] `encoding_format` on `/v1/cache/lookup`
-- [ ] Log lookup hits against the API key
-- [ ] `POST /v1/cache/check`: keys-only existence check with a higher limit
+- [x] `encoding_format` on `/v1/cache/lookup`
+- [x] Log lookup hits against the API key
+- [x] `POST /v1/cache/check`: keys-only existence check with a higher limit
 - [ ] Admin: delete cache entries by model or by key list
 
 ## Immich ML

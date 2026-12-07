@@ -1,5 +1,5 @@
 import { handleEmbeddings } from "./embeddings";
-import { handleCacheLookup } from "./cache";
+import { handleCacheLookup, handleCacheCheck } from "./cache-api";
 import { handleMlPredict } from "./ml-predict";
 import { handleAdmin } from "./admin";
 import { handleDocs, handleOpenApi } from "./docs";
@@ -51,6 +51,10 @@ Bun.serve({
     // Cache hydration — query cached embeddings by pre-computed cache keys
     "/v1/cache/lookup":     { POST: guard(handleCacheLookup, openaiInternalError), OPTIONS: preflight },
     "/api/v1/cache/lookup": { POST: guard(handleCacheLookup, openaiInternalError), OPTIONS: preflight },
+
+    // Existence check — which keys are cached, without the vectors
+    "/v1/cache/check":     { POST: guard(handleCacheCheck, openaiInternalError), OPTIONS: preflight },
+    "/api/v1/cache/check": { POST: guard(handleCacheCheck, openaiInternalError), OPTIONS: preflight },
 
     // Immich ML predict proxy (image/text CLIP, via immich-machine-learning runners)
     "/ml/predict": { POST: guard(handleMlPredict), OPTIONS: preflight },

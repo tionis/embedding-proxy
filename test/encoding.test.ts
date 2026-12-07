@@ -1,6 +1,7 @@
 import { describe, test, expect, beforeEach, afterEach } from "bun:test";
 import { handleEmbeddings } from "../embeddings";
-import { handleCacheLookup, cacheKey, putCached, renderEmbedding, parseEncodingFormat } from "../cache";
+import { cacheKey, putCached, renderEmbedding, parseEncodingFormat } from "../cache";
+import { handleCacheLookup } from "../cache-api";
 import { db } from "../db";
 import { generateKey, hashKey } from "../auth";
 import { resetDb } from "./setup";
