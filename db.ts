@@ -6,6 +6,9 @@ const DB_PATH = process.env.DB_PATH ?? join(import.meta.dir, "data.db");
 export const db = new Database(DB_PATH, { create: true });
 
 db.run("PRAGMA journal_mode = WAL");
+// In WAL mode NORMAL cannot corrupt the database; a power loss may only drop the
+// most recent commits. FULL costs an fsync per commit, which dominated cache-hit latency.
+db.run("PRAGMA synchronous = NORMAL");
 db.run("PRAGMA foreign_keys = ON");
 
 // Schema versioning — bump SCHEMA_VERSION when making breaking changes
