@@ -278,6 +278,10 @@ docker run -p 8080:8080 \
 
 Mount a volume at `/data` to persist the database across restarts.
 
+- **Health check:** the image declares a `HEALTHCHECK` against `GET /health`, so `docker ps` and `podman ps` show whether the container is healthy. Images built locally with Podman need `podman build --format docker` to keep it; the published images have it.
+- **User:** the proxy runs as the unprivileged `bun` user (uid 1000). The entrypoint starts as root only to hand the database directory to that user, which volumes written by older images (which ran as root) need once, and then drops root. Run with `--user 1000` to skip that step when the volume already belongs to uid 1000.
+- **Stopping:** on SIGTERM the proxy finishes in-flight requests for up to `SHUTDOWN_TIMEOUT_MS` before exiting.
+
 ## Stack
 
 - [Bun](https://bun.sh) — runtime, HTTP server, SQLite, bundler
