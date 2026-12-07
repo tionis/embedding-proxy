@@ -5,6 +5,7 @@ import { handleAdmin } from "./admin";
 import { handleDocs, handleOpenApi } from "./docs";
 import { strategy, runnerStatus } from "./runners";
 import { applyManagedKeysFile } from "./managed-keys";
+import { guard, preflight, internalErrorResponse, withCors } from "./http";
 import dashboard from "./dashboard.html";
 
 const PORT = parseInt(process.env.PORT ?? "8080");
@@ -29,24 +30,10 @@ if (MANAGED_KEYS_FILE) {
   }
 }
 
-const CORS_HEADERS = {
-  "Access-Control-Allow-Origin": "*",
-  "Access-Control-Allow-Methods": "GET, POST, PATCH, DELETE, OPTIONS",
-  "Access-Control-Allow-Headers": "Authorization, Content-Type",
-};
-
-function withCors(res: Response): Response {
-  const headers = new Headers(res.headers);
-  for (const [k, v] of Object.entries(CORS_HEADERS)) headers.set(k, v);
-  return new Response(res.body, { status: res.status, statusText: res.statusText, headers });
-}
-
-function preflight() {
-  return new Response(null, { status: 204, headers: CORS_HEADERS });
-}
-
 Bun.serve({
   port: PORT,
+  // Production mode: no HTML error overlay, minified dashboard bundle.
+  development: false,
   routes: {
     // Admin dashboard UI
     "/":        dashboard,
@@ -57,15 +44,15 @@ Bun.serve({
     "/api/v1/models": { GET: () => modelsResponse(), OPTIONS: preflight },
 
     // Embeddings proxy (text, via OpenRouter)
-    "/v1/embeddings":     { POST: (req) => handleEmbeddings(req).then(withCors), OPTIONS: preflight },
-    "/api/v1/embeddings": { POST: (req) => handleEmbeddings(req).then(withCors), OPTIONS: preflight },
+    "/v1/embeddings":     { POST: guard(handleEmbeddings), OPTIONS: preflight },
+    "/api/v1/embeddings": { POST: guard(handleEmbeddings), OPTIONS: preflight },
 
     // Cache hydration — query cached embeddings by pre-computed cache keys
-    "/v1/cache/lookup":     { POST: (req) => handleCacheLookup(req).then(withCors), OPTIONS: preflight },
-    "/api/v1/cache/lookup": { POST: (req) => handleCacheLookup(req).then(withCors), OPTIONS: preflight },
+    "/v1/cache/lookup":     { POST: guard(handleCacheLookup), OPTIONS: preflight },
+    "/api/v1/cache/lookup": { POST: guard(handleCacheLookup), OPTIONS: preflight },
 
     // Immich ML predict proxy (image/text CLIP, via immich-machine-learning runners)
-    "/ml/predict": { POST: (req) => handleMlPredict(req).then(withCors), OPTIONS: preflight },
+    "/ml/predict": { POST: guard(handleMlPredict), OPTIONS: preflight },
 
     // API reference
     "/docs.md":      { GET: () => handleDocs() },
@@ -73,11 +60,17 @@ Bun.serve({
   },
 
   // Admin API (dynamic paths — handled via fetch fallback)
-  async fetch(req) {
+  fetch: guard(async (req) => {
     if (req.method === "OPTIONS") return preflight();
     const path = new URL(req.url).pathname;
-    if (path.startsWith("/admin/")) return withCors(await handleAdmin(req, path));
-    return Response.json({ error: "Not found" }, { status: 404, headers: CORS_HEADERS });
+    if (path.startsWith("/admin/")) return handleAdmin(req, path);
+    return Response.json({ error: "Not found" }, { status: 404 });
+  }),
+
+  // Last resort for anything that escapes a guard.
+  error(err) {
+    console.error("Unhandled server error:", err);
+    return withCors(internalErrorResponse());
   },
 });
 

@@ -4,7 +4,7 @@ Backend error handling and API review (2026-12-07). One commit per item or group
 
 ## Error handling
 
-- [ ] Global error handler: JSON 500 with CORS and a server log line; turn off Bun development mode
+- [x] Global error handler: JSON 500 with CORS and a server log line; turn off Bun development mode
 - [ ] OpenAI-style error bodies on `/v1/*`: `{"error": {"message", "type", "code"}}`
 - [ ] Validate upstream vectors before caching (array of finite numbers, expected count, consistent length); never cache bad data
 - [ ] Map upstream statuses: 400/413/422 → 400, 429 → 429 + `Retry-After`, 401/402/403 → 503, 5xx/network → 502, timeout → 504; trim upstream bodies to a message; log upstream failures

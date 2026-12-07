@@ -1,0 +1,55 @@
+import { describe, test, expect } from "bun:test";
+import { guard, withCors, preflight } from "../http";
+
+const req = () => new Request("http://localhost/v1/embeddings", { method: "POST" });
+
+describe("guard", () => {
+  test("adds CORS headers to a normal response", async () => {
+    const res = await guard(() => Response.json({ ok: true }, { status: 201 }))(req());
+    expect(res.status).toBe(201);
+    expect(res.headers.get("access-control-allow-origin")).toBe("*");
+    expect(await res.json()).toEqual({ ok: true });
+  });
+
+  test("turns a thrown exception into a JSON 500 with CORS, without leaking details", async () => {
+    const errors: unknown[] = [];
+    const orig = console.error;
+    console.error = (...a: unknown[]) => errors.push(a);
+    try {
+      const res = await guard(async () => { throw new Error("secret detail /home/x"); })(req());
+      expect(res.status).toBe(500);
+      expect(res.headers.get("access-control-allow-origin")).toBe("*");
+      expect(res.headers.get("content-type")).toContain("application/json");
+      const text = await res.text();
+      expect(text).not.toContain("secret detail");
+      expect(JSON.parse(text)).toEqual({ error: "Internal server error" });
+      expect(errors).toHaveLength(1);
+    } finally {
+      console.error = orig;
+    }
+  });
+
+  test("uses a custom error body when given", async () => {
+    const orig = console.error;
+    console.error = () => {};
+    try {
+      const res = await guard(() => { throw new Error("x"); }, () => Response.json({ custom: 1 }, { status: 500 }))(req());
+      expect(await res.json()).toEqual({ custom: 1 });
+    } finally {
+      console.error = orig;
+    }
+  });
+});
+
+describe("CORS helpers", () => {
+  test("exposes the headers clients need to read", () => {
+    const expose = withCors(new Response("")).headers.get("access-control-expose-headers")!;
+    for (const h of ["Retry-After", "X-Cache-Hits", "X-Cache-Misses"]) expect(expose).toContain(h);
+  });
+
+  test("preflight is a 204 with CORS", () => {
+    const res = preflight();
+    expect(res.status).toBe(204);
+    expect(res.headers.get("access-control-allow-methods")).toContain("POST");
+  });
+});
