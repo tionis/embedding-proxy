@@ -21,13 +21,13 @@ function checkAdmin(req: Request): boolean {
 function listTokens() {
   return db.query<{
     id: number; name: string; key_prefix: string; enabled: number;
-    budget_usd: number | null; created_at: string;
+    budget_usd: number | null; managed: number; created_at: string;
     total_requests: number; total_inputs: number;
     cache_hits: number; upstream_count: number;
     upstream_tokens: number; total_cost_usd: number;
   }, []>(`
     SELECT
-      k.id, k.name, k.key_prefix, k.enabled, k.budget_usd, k.created_at,
+      k.id, k.name, k.key_prefix, k.enabled, k.budget_usd, k.managed, k.created_at,
       COUNT(r.id)                        AS total_requests,
       COALESCE(SUM(r.input_count), 0)    AS total_inputs,
       COALESCE(SUM(r.cache_hits), 0)     AS cache_hits,
@@ -44,9 +44,9 @@ function listTokens() {
 function getToken(id: number) {
   const key = db.query<{
     id: number; name: string; key_prefix: string; enabled: number;
-    budget_usd: number | null; created_at: string;
+    budget_usd: number | null; managed: number; created_at: string;
   }, [number]>(
-    "SELECT id, name, key_prefix, enabled, budget_usd, created_at FROM api_keys WHERE id = ?"
+    "SELECT id, name, key_prefix, enabled, budget_usd, managed, created_at FROM api_keys WHERE id = ?"
   ).get(id);
   if (!key) return null;
 
@@ -106,6 +106,11 @@ function updateToken(id: number, fields: { name?: string; enabled?: boolean; bud
   vals.push(id);
   db.run(`UPDATE api_keys SET ${parts.join(", ")} WHERE id = ?`, vals);
   return true;
+}
+
+function isManaged(id: number): boolean {
+  const row = db.query<{ managed: number }, [number]>("SELECT managed FROM api_keys WHERE id = ?").get(id);
+  return !!row?.managed;
 }
 
 function deleteToken(id: number) {
@@ -213,6 +218,10 @@ export async function handleAdmin(req: Request, path: string): Promise<Response>
   const tokenMatch = path.match(/^\/admin\/tokens\/(\d+)$/);
   if (tokenMatch) {
     const id = parseInt(tokenMatch[1]);
+
+    if ((method === "PATCH" || method === "DELETE") && isManaged(id)) {
+      return json({ error: "This key is managed by MANAGED_KEYS_FILE; change it there and restart" }, 409);
+    }
 
     if (method === "GET") {
       const t = getToken(id);

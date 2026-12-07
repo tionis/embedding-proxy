@@ -30,6 +30,7 @@ db.run(`
     name       TEXT    NOT NULL,
     enabled    INTEGER NOT NULL DEFAULT 1,
     budget_usd REAL,                         -- NULL = unlimited, in dollars
+    managed    INTEGER NOT NULL DEFAULT 0,   -- 1 = declared in MANAGED_KEYS_FILE, read-only via admin API
     created_at TEXT    NOT NULL DEFAULT (datetime('now'))
   )
 `);
@@ -49,6 +50,8 @@ db.run(`
   )
 `);
 
+migrate(db);
+
 db.run("CREATE INDEX IF NOT EXISTS idx_requests_key_id ON requests(key_id)");
 db.run("CREATE INDEX IF NOT EXISTS idx_requests_model   ON requests(model)");
 
@@ -64,6 +67,17 @@ db.run(`
   )
 `);
 
+/**
+ * Additive, data-preserving migrations for databases created by older versions.
+ * Safe to run repeatedly.
+ */
+export function migrate(target: Database) {
+  const cols = target.query<{ name: string }, []>("PRAGMA table_info(api_keys)").all();
+  if (cols.length > 0 && !cols.some(c => c.name === "managed")) {
+    target.run("ALTER TABLE api_keys ADD COLUMN managed INTEGER NOT NULL DEFAULT 0");
+  }
+}
+
 export type ApiKey = {
   id: number;
   key_hash: string;
@@ -71,5 +85,6 @@ export type ApiKey = {
   name: string;
   enabled: number;
   budget_usd: number | null;
+  managed: number;
   created_at: string;
 };

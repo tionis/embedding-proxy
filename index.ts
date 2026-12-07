@@ -4,6 +4,7 @@ import { handleMlPredict } from "./ml-predict";
 import { handleAdmin } from "./admin";
 import { handleDocs, handleOpenApi } from "./docs";
 import { strategy, runnerStatus } from "./runners";
+import { applyManagedKeysFile } from "./managed-keys";
 import dashboard from "./dashboard.html";
 
 const PORT = parseInt(process.env.PORT ?? "8080");
@@ -15,6 +16,17 @@ if (!ADMIN_KEY) {
 }
 if (!process.env.OPENROUTER_API_KEY) {
   console.warn("WARNING: OPENROUTER_API_KEY not set — upstream requests will fail");
+}
+
+// Declarative keys: refuse to start on an invalid file rather than run with a stale key set.
+const MANAGED_KEYS_FILE = process.env.MANAGED_KEYS_FILE;
+if (MANAGED_KEYS_FILE) {
+  try {
+    await applyManagedKeysFile(MANAGED_KEYS_FILE);
+  } catch (err) {
+    console.error(`FATAL: MANAGED_KEYS_FILE: ${(err as Error).message}`);
+    process.exit(1);
+  }
 }
 
 const CORS_HEADERS = {

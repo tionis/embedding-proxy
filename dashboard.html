@@ -41,6 +41,7 @@
   .badge { display: inline-block; padding: 2px 8px; border-radius: 99px; font-size: 11px; font-weight: 600; }
   .badge-green { background: rgba(34,197,94,.15); color: var(--green); }
   .badge-red   { background: rgba(239,68,68,.15);  color: var(--red); }
+  .badge-managed { background: rgba(148,163,184,.15); color: var(--muted); }
 
   .btn { display: inline-flex; align-items: center; gap: 6px; padding: 7px 14px;
          border-radius: 7px; border: 1px solid var(--border); font-size: 13px;
@@ -381,7 +382,7 @@ async function renderTokens(el) {
               return `<tr>
                 <td><a href="#tokens/${t.id}" class="token-link">${esc(t.name)}</a></td>
                 <td class="mono">${esc(t.key_prefix)}</td>
-                <td><span class="badge ${t.enabled ? 'badge-green' : 'badge-red'}">${t.enabled ? 'active' : 'disabled'}</span></td>
+                <td><span class="badge ${t.enabled ? 'badge-green' : 'badge-red'}">${t.enabled ? 'active' : 'disabled'}</span>${t.managed ? ' <span class="badge badge-managed" title="Declared in MANAGED_KEYS_FILE; read-only here">managed</span>' : ''}</td>
                 <td>${fmt(t.total_inputs)}</td>
                 <td>${hitRate}</td>
                 <td>${usd(spent)}</td>
@@ -390,10 +391,11 @@ async function renderTokens(el) {
                   <div class="progress"><div class="progress-bar ${barClass}" style="width:${(frac*100).toFixed(1)}%"></div></div>
                 ` : '<span style="color:var(--muted);font-size:12px">unlimited</span>'}</td>
                 <td style="color:var(--muted);font-size:12px">${t.created_at.slice(0,10)}</td>
-                <td style="white-space:nowrap">
+                <td style="white-space:nowrap">${t.managed ? `
+                  <span style="color:var(--muted);font-size:12px" title="Change it in MANAGED_KEYS_FILE and restart">read-only</span>` : `
                   <button class="btn btn-sm" onclick="openEdit(${t.id},'${esc(t.name)}',${budget ?? 'null'})">Edit</button>
                   <button class="btn btn-sm" style="margin-left:4px" onclick="toggleToken(${t.id},${!t.enabled})">${t.enabled ? 'Disable' : 'Enable'}</button>
-                  <button class="btn btn-sm btn-danger" style="margin-left:4px" onclick="deleteToken(${t.id},'${esc(t.name)}')">Delete</button>
+                  <button class="btn btn-sm btn-danger" style="margin-left:4px" onclick="deleteToken(${t.id},'${esc(t.name)}')">Delete</button>`}
                 </td>
               </tr>`;
             }).join('')}
@@ -423,12 +425,13 @@ async function renderTokenDetail(el, id) {
     <div class="toolbar">
       <div class="toolbar-left">
         <h2>${esc(t.name)}</h2>
-        <span class="badge ${t.enabled ? 'badge-green' : 'badge-red'}">${t.enabled ? 'active' : 'disabled'}</span>
+        <span class="badge ${t.enabled ? 'badge-green' : 'badge-red'}">${t.enabled ? 'active' : 'disabled'}</span>${t.managed ? ' <span class="badge badge-managed" title="Declared in MANAGED_KEYS_FILE; read-only here">managed</span>' : ''}
       </div>
-      <div style="display:flex;gap:8px">
+      <div style="display:flex;gap:8px">${t.managed ? `
+        <span style="color:var(--muted);font-size:12px">Managed by MANAGED_KEYS_FILE — change it there and restart</span>` : `
         <button class="btn btn-sm" onclick="openEdit(${t.id},'${esc(t.name)}',${t.budget_usd ?? 'null'})">Edit</button>
         <button class="btn btn-sm" onclick="toggleToken(${t.id},${!t.enabled})">${t.enabled ? 'Disable' : 'Enable'}</button>
-        <button class="btn btn-sm btn-danger" onclick="deleteToken(${t.id},'${esc(t.name)}')">Delete</button>
+        <button class="btn btn-sm btn-danger" onclick="deleteToken(${t.id},'${esc(t.name)}')">Delete</button>`}
       </div>
     </div>
 
