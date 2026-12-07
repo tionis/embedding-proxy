@@ -6,6 +6,7 @@ import { handleDocs, handleOpenApi } from "./docs";
 import { strategy, runnerStatus } from "./runners";
 import { applyManagedKeysFile } from "./managed-keys";
 import { guard, preflight, internalErrorResponse, withCors } from "./http";
+import { openaiInternalError } from "./errors";
 import dashboard from "./dashboard.html";
 
 const PORT = parseInt(process.env.PORT ?? "8080");
@@ -44,12 +45,12 @@ Bun.serve({
     "/api/v1/models": { GET: () => modelsResponse(), OPTIONS: preflight },
 
     // Embeddings proxy (text, via OpenRouter)
-    "/v1/embeddings":     { POST: guard(handleEmbeddings), OPTIONS: preflight },
-    "/api/v1/embeddings": { POST: guard(handleEmbeddings), OPTIONS: preflight },
+    "/v1/embeddings":     { POST: guard(handleEmbeddings, openaiInternalError), OPTIONS: preflight },
+    "/api/v1/embeddings": { POST: guard(handleEmbeddings, openaiInternalError), OPTIONS: preflight },
 
     // Cache hydration — query cached embeddings by pre-computed cache keys
-    "/v1/cache/lookup":     { POST: guard(handleCacheLookup), OPTIONS: preflight },
-    "/api/v1/cache/lookup": { POST: guard(handleCacheLookup), OPTIONS: preflight },
+    "/v1/cache/lookup":     { POST: guard(handleCacheLookup, openaiInternalError), OPTIONS: preflight },
+    "/api/v1/cache/lookup": { POST: guard(handleCacheLookup, openaiInternalError), OPTIONS: preflight },
 
     // Immich ML predict proxy (image/text CLIP, via immich-machine-learning runners)
     "/ml/predict": { POST: guard(handleMlPredict), OPTIONS: preflight },

@@ -1,4 +1,5 @@
 import { db } from "./db";
+import { apiError } from "./errors";
 import { extractBearer, lookupApiKey, checkBudget } from "./auth";
 import { cacheKey, getCachedMany, putCachedMany, parseEncodingFormat, renderEmbedding, JSON_HEADERS } from "./cache";
 
@@ -55,30 +56,30 @@ async function fetchFromUpstream(model: string, inputs: string[]): Promise<Upstr
 export async function handleEmbeddings(req: Request): Promise<Response> {
   // Auth
   const rawKey = extractBearer(req);
-  if (!rawKey) return jsonErr("Missing Authorization header", 401);
+  if (!rawKey) return apiError(401, "Missing Authorization header");
   const apiKey = lookupApiKey(rawKey);
-  if (!apiKey) return jsonErr("Invalid or disabled API key", 401);
+  if (!apiKey) return apiError(401, "Invalid or disabled API key");
 
   let body: { model?: string; input?: unknown; encoding_format?: string };
   try {
     body = await req.json();
   } catch {
-    return jsonErr("Invalid JSON body", 400);
+    return apiError(400, "Invalid JSON body");
   }
 
   const model = body.model;
-  if (!model) return jsonErr("model is required", 400);
+  if (!model) return apiError(400, "model is required");
 
   let inputs: string[];
   try {
     inputs = normalizeInput(body.input);
   } catch (e: any) {
-    return jsonErr(e.message, 400);
+    return apiError(400, e.message);
   }
-  if (inputs.length === 0) return jsonErr("input must not be empty", 400);
+  if (inputs.length === 0) return apiError(400, "input must not be empty");
 
   const format = parseEncodingFormat(body.encoding_format);
-  if (!format) return jsonErr('encoding_format must be "float" or "base64"', 400);
+  if (!format) return apiError(400, 'encoding_format must be "float" or "base64"');
 
   // Per-input cache lookup
   // json: the vector's JSON array text (stored form); vector: parsed values, when at hand
@@ -100,10 +101,12 @@ export async function handleEmbeddings(req: Request): Promise<Response> {
   if (missIndices.length > 0) {
     const budget = checkBudget(apiKey.id, apiKey.budget_usd);
     if (!budget.ok) {
-      return jsonErr(
+      return apiError(
+        429,
         `Upstream budget exceeded ($${budget.spent.toFixed(6)} spent / $${apiKey.budget_usd!.toFixed(2)} limit). ` +
         `Cached inputs are still served — retry with already-cached content.`,
-        429
+        "insufficient_quota",
+        "budget_exceeded",
       );
     }
   }
@@ -113,14 +116,14 @@ export async function handleEmbeddings(req: Request): Promise<Response> {
   let cost_usd = 0;
 
   if (missIndices.length > 0) {
-    if (!OPENROUTER_KEY) return jsonErr("No OPENROUTER_API_KEY configured", 503);
+    if (!OPENROUTER_KEY) return apiError(503, "No OPENROUTER_API_KEY configured");
 
     const missInputs = missIndices.map(i => inputs[i]);
     let upstream: UpstreamResult;
     try {
       upstream = await fetchFromUpstream(model, missInputs);
     } catch (e: any) {
-      return jsonErr(`Upstream error: ${e.message}`, 502);
+      return apiError(502, `Upstream error: ${e.message}`);
     }
 
     upstream_tokens = upstream.tokens;
@@ -166,6 +169,3 @@ export async function handleEmbeddings(req: Request): Promise<Response> {
   );
 }
 
-function jsonErr(message: string, status: number): Response {
-  return Response.json({ error: message }, { status });
-}

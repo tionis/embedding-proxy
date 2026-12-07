@@ -1,4 +1,5 @@
 import { db } from "./db";
+import { apiError } from "./errors";
 import { createHash } from "crypto";
 import { extractBearer, lookupApiKey } from "./auth";
 
@@ -99,22 +100,22 @@ export function putCached(key: string, model: string, embedding: number[], token
 
 export async function handleCacheLookup(req: Request): Promise<Response> {
   const rawKey = extractBearer(req);
-  if (!rawKey) return jsonErr("Missing Authorization header", 401);
+  if (!rawKey) return apiError(401, "Missing Authorization header");
   const apiKey = lookupApiKey(rawKey);
-  if (!apiKey) return jsonErr("Invalid or disabled API key", 401);
+  if (!apiKey) return apiError(401, "Invalid or disabled API key");
 
   let body: { keys?: unknown };
   try {
     body = await req.json();
   } catch {
-    return jsonErr("Invalid JSON body", 400);
+    return apiError(400, "Invalid JSON body");
   }
 
   if (!Array.isArray(body.keys) || body.keys.length === 0) {
-    return jsonErr("keys must be a non-empty array of cache key strings", 400);
+    return apiError(400, "keys must be a non-empty array of cache key strings");
   }
   if (body.keys.length > 999) {
-    return jsonErr("keys must contain at most 999 entries — split into smaller batches", 400);
+    return apiError(400, "keys must contain at most 999 entries — split into smaller batches");
   }
   const keys: string[] = body.keys.map(String);
 
@@ -136,6 +137,3 @@ export async function handleCacheLookup(req: Request): Promise<Response> {
   return new Response(`{"hits":{${hits.join(",")}},"misses":${JSON.stringify(misses)}}`, { headers: JSON_HEADERS });
 }
 
-function jsonErr(message: string, status: number): Response {
-  return Response.json({ error: message }, { status });
-}

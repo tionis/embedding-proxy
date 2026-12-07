@@ -52,6 +52,23 @@ afterEach(() => {
 
 // ── Authentication ─────────────────────────────────────────────────────────────
 
+describe("error format", () => {
+  test("errors use the OpenAI shape", async () => {
+    const res = await handleEmbeddings(embReq("emb_unknown", { model: "m", input: "x" }));
+    expect(res.status).toBe(401);
+    expect(await res.json()).toEqual({
+      error: { message: "Invalid or disabled API key", type: "authentication_error", code: null },
+    });
+  });
+
+  test("validation errors are invalid_request_error", async () => {
+    const { raw } = insertKey("t");
+    const res = await handleEmbeddings(embReq(raw, { input: "x" }));
+    expect(res.status).toBe(400);
+    expect((await res.json()).error.type).toBe("invalid_request_error");
+  });
+});
+
 describe("authentication", () => {
   test("rejects request with no Authorization header", async () => {
     const req = new Request("http://localhost/v1/embeddings", { method: "POST" });
@@ -99,7 +116,7 @@ describe("input validation", () => {
     const { raw } = insertKey("t");
     const res = await handleEmbeddings(embReq(raw, { input: "hello" }));
     expect(res.status).toBe(400);
-    expect((await res.json()).error).toMatch(/model/i);
+    expect((await res.json()).error.message).toMatch(/model/i);
   });
 
   test("rejects missing input field", async () => {
@@ -251,6 +268,7 @@ describe("budget enforcement", () => {
     const res = await handleEmbeddings(embReq(raw, { model: "m", input: "uncached" }));
     expect(res.status).toBe(429);
     expect(fetchCalled).toBe(false);
+    expect((await res.json()).error).toMatchObject({ type: "insufficient_quota", code: "budget_exceeded" });
   });
 
   test("still serves cached content when budget is exhausted", async () => {
