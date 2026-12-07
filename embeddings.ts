@@ -7,6 +7,31 @@ import { cacheKey, getCachedMany, putCachedMany, parseEncodingFormat, renderEmbe
 /** Same limit as the OpenAI API. */
 export const MAX_INPUTS = 2048;
 
+/** Misses go upstream in chunks, a few at a time; mutable so tests can shrink them. */
+export const embeddingOptions = { upstreamBatch: 256, concurrency: 4 };
+
+/**
+ * Run `task` over `items` with at most `limit` in flight. After the first failure
+ * no new tasks start; running ones finish (their results are kept) and the first
+ * error is rethrown.
+ */
+async function runLimited<T>(items: T[], limit: number, task: (item: T) => Promise<void>): Promise<void> {
+  let next = 0;
+  let failure: { err: unknown } | null = null;
+  const worker = async () => {
+    while (!failure && next < items.length) {
+      const item = items[next++];
+      try {
+        await task(item);
+      } catch (err) {
+        failure ??= { err };
+      }
+    }
+  };
+  await Promise.all(Array.from({ length: Math.min(limit, items.length) }, worker));
+  if (failure) throw (failure as { err: unknown }).err;
+}
+
 function normalizeInput(input: unknown): string[] {
   if (typeof input === "string") return [input];
   if (Array.isArray(input) && input.every(x => typeof x === "string")) return input;
@@ -69,45 +94,58 @@ export async function handleEmbeddings(req: Request): Promise<Response> {
   const fetched = new Map<string, { json: string; vector: number[]; tokens: number }>();
   let upstream_tokens = 0;
   let cost_usd = 0;
+  let failure: UpstreamError | null = null;
 
-  if (missing.size > 0) {
+  // Each chunk is cached and its cost counted as soon as it returns, and the request
+  // is logged even if a later chunk fails, so nothing paid for is lost.
+  try {
     const missKeys = [...missing.keys()];
-    const missInputs = [...missing.values()];
-    let upstream: UpstreamResult;
-    try {
-      upstream = await fetchEmbeddings(model, missInputs);
-    } catch (e) {
-      if (!(e instanceof UpstreamError)) throw e;
-      console.error(`OpenRouter call failed (model ${model}, ${missInputs.length} inputs): ${e.status} ${e.message}`);
-      return apiError(e.status, e.message, e.type, e.code, e.retryAfter ? { "Retry-After": e.retryAfter } : {});
+    const chunks: string[][] = [];
+    for (let i = 0; i < missKeys.length; i += embeddingOptions.upstreamBatch) {
+      chunks.push(missKeys.slice(i, i + embeddingOptions.upstreamBatch));
     }
-
-    upstream_tokens = upstream.tokens;
-    cost_usd = upstream.cost_usd;
-
-    // Distribute tokens evenly per cached entry (OpenRouter gives aggregate total)
-    const tokensEach = Math.ceil(upstream_tokens / missInputs.length);
-    missKeys.forEach((k, j) => {
-      const vector = upstream.embeddings[j];
-      fetched.set(k, { json: JSON.stringify(vector), vector, tokens: tokensEach });
+    await runLimited(chunks, embeddingOptions.concurrency, async (chunk) => {
+      const upstream: UpstreamResult = await fetchEmbeddings(model, chunk.map(k => missing.get(k)!));
+      upstream_tokens += upstream.tokens;
+      cost_usd += upstream.cost_usd;
+      // Distribute tokens evenly per cached entry (OpenRouter gives aggregate total)
+      const tokensEach = Math.ceil(upstream.tokens / chunk.length);
+      chunk.forEach((k, j) => {
+        const vector = upstream.embeddings[j];
+        fetched.set(k, { json: JSON.stringify(vector), vector, tokens: tokensEach });
+      });
+      putCachedMany(chunk.map(k => ({ key: k, model, json: fetched.get(k)!.json, tokens: tokensEach })));
     });
-    putCachedMany(missKeys.map(k => ({ key: k, model, json: fetched.get(k)!.json, tokens: tokensEach })));
+  } catch (e) {
+    if (!(e instanceof UpstreamError)) throw e;
+    failure = e;
+  } finally {
+    // Always log — cache hits included so we can track ratios over time.
+    // Inputs neither cached nor fetched (after a failure) count as neither.
+    const hits = keys.filter(k => cached.has(k)).length + (keys.filter(k => fetched.has(k)).length - fetched.size);
+    db.run(
+      `INSERT INTO requests (key_id, model, input_count, cache_hits, upstream_count, upstream_tokens, cost_usd)
+       VALUES (?, ?, ?, ?, ?, ?, ?)`,
+      [apiKey.id, model, inputs.length, hits, fetched.size, upstream_tokens, cost_usd]
+    );
+  }
+
+  if (failure) {
+    const e = failure;
+    console.error(`OpenRouter call failed (model ${model}, ${missing.size} inputs): ${e.status} ${e.message}`);
+    const partial = fetched.size > 0
+      ? ` (${fetched.size} of ${missing.size} new inputs were embedded and cached; retrying fetches only the rest)`
+      : "";
+    return apiError(e.status, e.message + partial, e.type, e.code, e.retryAfter ? { "Retry-After": e.retryAfter } : {});
   }
 
   // Every input is either cached or fetched by now; repeats of a fetched input count as hits.
   const results = keys.map((k, index) => {
     const hit = cached.get(k);
-    const r = hit ?? fetched.get(k)!;
-    return { index, json: r.json, vector: hit ? undefined : (r as { vector: number[] }).vector, tokens: r.tokens };
+    if (hit) return { index, json: hit.json, vector: undefined, tokens: hit.tokens };
+    const f = fetched.get(k)!;
+    return { index, json: f.json, vector: f.vector, tokens: f.tokens };
   });
-  const upstreamCount = missing.size;
-
-  // Always log — cache hits included so we can track ratios over time
-  db.run(
-    `INSERT INTO requests (key_id, model, input_count, cache_hits, upstream_count, upstream_tokens, cost_usd)
-     VALUES (?, ?, ?, ?, ?, ?, ?)`,
-    [apiKey.id, model, inputs.length, inputs.length - upstreamCount, upstreamCount, upstream_tokens, cost_usd]
-  );
 
   const totalTokens = results.reduce((s, r) => s + r.tokens, 0);
 

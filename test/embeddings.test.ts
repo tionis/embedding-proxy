@@ -1,5 +1,5 @@
 import { describe, test, expect, beforeEach, afterEach } from "bun:test";
-import { handleEmbeddings } from "../embeddings";
+import { handleEmbeddings, embeddingOptions } from "../embeddings";
 import { db } from "../db";
 import { generateKey, hashKey } from "../auth";
 import { cacheKey, putCached } from "../cache";
@@ -399,5 +399,66 @@ describe("input limits and repeats", () => {
 
     const log = db.query("SELECT input_count, cache_hits, upstream_count FROM requests WHERE key_id = ?").get(id);
     expect(log).toEqual({ input_count: 4, cache_hits: 2, upstream_count: 2 });
+  });
+});
+
+describe("chunked upstream calls", () => {
+  let saved: typeof embeddingOptions;
+  beforeEach(() => { saved = { ...embeddingOptions }; embeddingOptions.upstreamBatch = 2; embeddingOptions.concurrency = 1; });
+  afterEach(() => { Object.assign(embeddingOptions, saved); });
+
+  /** Fake OpenRouter: records batches; fails any batch containing an input in `failOn`. */
+  function fakeUpstream(failOn: Set<string> = new Set()) {
+    const batches: string[][] = [];
+    let inFlight = 0, maxInFlight = 0;
+    globalThis.fetch = (async (_u: string, init: RequestInit) => {
+      const input = JSON.parse(init.body as string).input as string[];
+      batches.push(input);
+      inFlight++; maxInFlight = Math.max(maxInFlight, inFlight);
+      await Bun.sleep(5);
+      inFlight--;
+      if (input.some(s => failOn.has(s))) return Response.json({ error: { message: "bad input" } }, { status: 400 });
+      return Response.json({
+        data: input.map((s, index) => ({ index, embedding: [Number(s.slice(1))] })),
+        usage: { total_tokens: input.length, cost: 0.01 },
+      });
+    }) as unknown as typeof fetch;
+    return { batches, maxInFlight: () => maxInFlight };
+  }
+
+  test("splits misses into batches and reassembles the response in order", async () => {
+    const { raw } = insertKey("t");
+    const up = fakeUpstream();
+    const res = await handleEmbeddings(embReq(raw, { model: "m", input: ["t1", "t2", "t3", "t4", "t5"] }));
+    expect(res.status).toBe(200);
+    expect(up.batches).toEqual([["t1", "t2"], ["t3", "t4"], ["t5"]]);
+    expect((await res.json()).data.map((d: any) => d.embedding[0])).toEqual([1, 2, 3, 4, 5]);
+  });
+
+  test("respects the concurrency limit", async () => {
+    embeddingOptions.concurrency = 2;
+    const { raw } = insertKey("t");
+    const up = fakeUpstream();
+    await handleEmbeddings(embReq(raw, { model: "m", input: ["t1", "t2", "t3", "t4", "t5", "t6", "t7", "t8"] }));
+    expect(up.batches).toHaveLength(4);
+    expect(up.maxInFlight()).toBe(2);
+  });
+
+  test("a failed batch keeps earlier batches cached and their cost logged", async () => {
+    const { id, raw } = insertKey("t");
+    const up = fakeUpstream(new Set(["t3"]));
+    const res = await handleEmbeddings(embReq(raw, { model: "m", input: ["t1", "t2", "t3", "t4", "t5"] }));
+    expect(res.status).toBe(400);
+    expect((await res.json()).error.message).toMatch(/2 of 5 new inputs were embedded and cached/);
+    expect(up.batches).toEqual([["t1", "t2"], ["t3", "t4"]]); // stops after the failure
+
+    const log = db.query("SELECT input_count, cache_hits, upstream_count, cost_usd FROM requests WHERE key_id = ?").get(id);
+    expect(log).toEqual({ input_count: 5, cache_hits: 0, upstream_count: 2, cost_usd: 0.01 });
+
+    // Retrying only fetches what is still missing
+    up.batches.length = 0;
+    const again = await handleEmbeddings(embReq(raw, { model: "m", input: ["t1", "t2", "t4", "t5"] }));
+    expect(again.status).toBe(200);
+    expect(up.batches).toEqual([["t4", "t5"]]);
   });
 });
