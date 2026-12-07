@@ -13,8 +13,8 @@ Backend error handling and API review (2026-12-07). One commit per item or group
 
 ## Embeddings API
 
-- [ ] Cap inputs per request (2048, as OpenAI)
-- [ ] Deduplicate repeated inputs within a request
+- [x] Cap inputs per request (2048, as OpenAI)
+- [x] Deduplicate repeated inputs within a request
 - [ ] Split upstream misses into chunks; cache each chunk as it succeeds, so a failure costs only the failed chunk
 - [ ] Share one upstream call between concurrent requests for the same input (single-flight)
 - [ ] Support `dimensions` (forwarded upstream, part of the cache key)

@@ -362,3 +362,42 @@ describe("request logging", () => {
     expect(body.usage).toMatchObject({ prompt_tokens: expect.any(Number), total_tokens: expect.any(Number) });
   });
 });
+
+describe("input limits and repeats", () => {
+  test("rejects more than MAX_INPUTS inputs", async () => {
+    const { raw } = insertKey("t");
+    const res = await handleEmbeddings(embReq(raw, { model: "m", input: Array(2049).fill("x") }));
+    expect(res.status).toBe(400);
+    expect((await res.json()).error.message).toMatch(/2048/);
+  });
+
+  test("rejects token arrays instead of embedding their string form", async () => {
+    const { raw } = insertKey("t");
+    for (const input of [[[1, 2, 3]], [1, 2, 3], ["ok", 5]]) {
+      const res = await handleEmbeddings(embReq(raw, { model: "m", input }));
+      expect(res.status).toBe(400);
+    }
+  });
+
+  test("sends each distinct input upstream once and fills every position", async () => {
+    const { id, raw } = insertKey("t");
+    const sent: string[][] = [];
+    globalThis.fetch = (async (_u: string, init: RequestInit) => {
+      const input = JSON.parse(init.body as string).input as string[];
+      sent.push(input);
+      return Response.json({
+        data: input.map((s, index) => ({ index, embedding: [s.charCodeAt(0)] })),
+        usage: { total_tokens: input.length, cost: 0.01 },
+      });
+    }) as unknown as typeof fetch;
+
+    const res = await handleEmbeddings(embReq(raw, { model: "m", input: ["a", "a", "b", "a"] }));
+    expect(res.status).toBe(200);
+    expect(sent).toEqual([["a", "b"]]);
+    const body = await res.json();
+    expect(body.data.map((d: any) => [d.index, d.embedding[0]])).toEqual([[0, 97], [1, 97], [2, 98], [3, 97]]);
+
+    const log = db.query("SELECT input_count, cache_hits, upstream_count FROM requests WHERE key_id = ?").get(id);
+    expect(log).toEqual({ input_count: 4, cache_hits: 2, upstream_count: 2 });
+  });
+});

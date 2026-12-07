@@ -4,10 +4,13 @@ import { extractBearer, lookupApiKey, checkBudget } from "./auth";
 import { fetchEmbeddings, upstreamConfigured, UpstreamError, type UpstreamResult } from "./upstream";
 import { cacheKey, getCachedMany, putCachedMany, parseEncodingFormat, renderEmbedding, JSON_HEADERS } from "./cache";
 
+/** Same limit as the OpenAI API. */
+export const MAX_INPUTS = 2048;
+
 function normalizeInput(input: unknown): string[] {
   if (typeof input === "string") return [input];
-  if (Array.isArray(input)) return input.map(String);
-  throw new Error("input must be a string or array of strings");
+  if (Array.isArray(input) && input.every(x => typeof x === "string")) return input;
+  throw new Error("input must be a string or an array of strings (token arrays are not supported)");
 }
 
 export async function handleEmbeddings(req: Request): Promise<Response> {
@@ -34,28 +37,21 @@ export async function handleEmbeddings(req: Request): Promise<Response> {
     return apiError(400, e.message);
   }
   if (inputs.length === 0) return apiError(400, "input must not be empty");
+  if (inputs.length > MAX_INPUTS) {
+    return apiError(400, `input must contain at most ${MAX_INPUTS} items — split larger batches`);
+  }
 
   const format = parseEncodingFormat(body.encoding_format);
   if (!format) return apiError(400, 'encoding_format must be "float" or "base64"');
 
-  // Per-input cache lookup
-  // json: the vector's JSON array text (stored form); vector: parsed values, when at hand
-  const results: { index: number; json: string; vector?: number[]; tokens: number; hit: boolean }[] = [];
-  const missIndices: number[] = [];
-
+  // One vector per distinct input; repeated inputs are looked up and fetched once.
   const keys = inputs.map(input => cacheKey(model, input));
-  const cachedByKey = getCachedMany(keys);
-  for (let i = 0; i < inputs.length; i++) {
-    const cached = cachedByKey.get(keys[i]);
-    if (cached) {
-      results.push({ index: i, json: cached.json, tokens: cached.tokens, hit: true });
-    } else {
-      missIndices.push(i);
-    }
-  }
+  const cached = getCachedMany(keys);
+  const missing = new Map<string, string>(); // cache key -> input text, first-occurrence order
+  keys.forEach((k, i) => { if (!cached.has(k) && !missing.has(k)) missing.set(k, inputs[i]); });
 
   // Budget check — only matters if there are cache misses that need upstream
-  if (missIndices.length > 0) {
+  if (missing.size > 0) {
     const budget = checkBudget(apiKey.id, apiKey.budget_usd);
     if (!budget.ok) {
       return apiError(
@@ -66,16 +62,17 @@ export async function handleEmbeddings(req: Request): Promise<Response> {
         "budget_exceeded",
       );
     }
+    if (!upstreamConfigured()) return apiError(503, "No OPENROUTER_API_KEY configured");
   }
 
-  // Fetch misses from upstream
+  // json: the vector's JSON array text (stored form); vector: parsed values, when at hand
+  const fetched = new Map<string, { json: string; vector: number[]; tokens: number }>();
   let upstream_tokens = 0;
   let cost_usd = 0;
 
-  if (missIndices.length > 0) {
-    if (!upstreamConfigured()) return apiError(503, "No OPENROUTER_API_KEY configured");
-
-    const missInputs = missIndices.map(i => inputs[i]);
+  if (missing.size > 0) {
+    const missKeys = [...missing.keys()];
+    const missInputs = [...missing.values()];
     let upstream: UpstreamResult;
     try {
       upstream = await fetchEmbeddings(model, missInputs);
@@ -89,30 +86,27 @@ export async function handleEmbeddings(req: Request): Promise<Response> {
     cost_usd = upstream.cost_usd;
 
     // Distribute tokens evenly per cached entry (OpenRouter gives aggregate total)
-    const tokensEach = missInputs.length > 0 ? Math.ceil(upstream_tokens / missInputs.length) : 0;
-
-    const fresh = missIndices.map((origIdx, j) => ({
-      index: origIdx, json: JSON.stringify(upstream.embeddings[j]), vector: upstream.embeddings[j],
-      tokens: tokensEach, hit: false,
-    }));
-    putCachedMany(fresh.map(r => ({ key: keys[r.index], model, json: r.json, tokens: r.tokens })));
-    results.push(...fresh);
+    const tokensEach = Math.ceil(upstream_tokens / missInputs.length);
+    missKeys.forEach((k, j) => {
+      const vector = upstream.embeddings[j];
+      fetched.set(k, { json: JSON.stringify(vector), vector, tokens: tokensEach });
+    });
+    putCachedMany(missKeys.map(k => ({ key: k, model, json: fetched.get(k)!.json, tokens: tokensEach })));
   }
 
-  results.sort((a, b) => a.index - b.index);
+  // Every input is either cached or fetched by now; repeats of a fetched input count as hits.
+  const results = keys.map((k, index) => {
+    const hit = cached.get(k);
+    const r = hit ?? fetched.get(k)!;
+    return { index, json: r.json, vector: hit ? undefined : (r as { vector: number[] }).vector, tokens: r.tokens };
+  });
+  const upstreamCount = missing.size;
 
   // Always log — cache hits included so we can track ratios over time
   db.run(
     `INSERT INTO requests (key_id, model, input_count, cache_hits, upstream_count, upstream_tokens, cost_usd)
      VALUES (?, ?, ?, ?, ?, ?, ?)`,
-    [
-      apiKey.id, model,
-      inputs.length,
-      results.filter(r => r.hit).length,
-      missIndices.length,
-      upstream_tokens,
-      cost_usd,
-    ]
+    [apiKey.id, model, inputs.length, inputs.length - upstreamCount, upstreamCount, upstream_tokens, cost_usd]
   );
 
   const totalTokens = results.reduce((s, r) => s + r.tokens, 0);
