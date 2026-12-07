@@ -462,3 +462,51 @@ describe("chunked upstream calls", () => {
     expect(up.batches).toEqual([["t4", "t5"]]);
   });
 });
+
+describe("concurrent requests share upstream calls", () => {
+  function slowUpstream(fail = false) {
+    const batches: string[][] = [];
+    globalThis.fetch = (async (_u: string, init: RequestInit) => {
+      const input = JSON.parse(init.body as string).input as string[];
+      batches.push(input);
+      await Bun.sleep(20);
+      if (fail) return Response.json({ error: { message: "bad" } }, { status: 400 });
+      return Response.json({
+        data: input.map((s, index) => ({ index, embedding: [s.length] })),
+        usage: { total_tokens: input.length, cost: 0.01 },
+      });
+    }) as unknown as typeof fetch;
+    return batches;
+  }
+
+  test("a second request waits for the first one's fetch instead of paying again", async () => {
+    const a = insertKey("a"), b = insertKey("b");
+    const batches = slowUpstream();
+    const [ra, rb] = await Promise.all([
+      handleEmbeddings(embReq(a.raw, { model: "m", input: ["xx", "yyy"] })),
+      handleEmbeddings(embReq(b.raw, { model: "m", input: ["yyy", "z"] })),
+    ]);
+    expect(batches).toEqual([["xx", "yyy"], ["z"]]);
+    expect((await ra.json()).data.map((d: any) => d.embedding[0])).toEqual([2, 3]);
+    expect((await rb.json()).data.map((d: any) => d.embedding[0])).toEqual([3, 1]);
+
+    const logB = db.query("SELECT cache_hits, upstream_count, cost_usd FROM requests WHERE key_id = ?").get(b.id);
+    expect(logB).toEqual({ cache_hits: 1, upstream_count: 1, cost_usd: 0.01 });
+  });
+
+  test("a waiting request gets the error when the shared fetch fails, and nothing stays claimed", async () => {
+    const a = insertKey("a"), b = insertKey("b");
+    slowUpstream(true);
+    const [ra, rb] = await Promise.all([
+      handleEmbeddings(embReq(a.raw, { model: "m", input: "same" })),
+      handleEmbeddings(embReq(b.raw, { model: "m", input: "same" })),
+    ]);
+    expect(ra.status).toBe(400);
+    expect(rb.status).toBe(400);
+
+    const batches = slowUpstream();
+    const rc = await handleEmbeddings(embReq(a.raw, { model: "m", input: "same" }));
+    expect(rc.status).toBe(200);
+    expect(batches).toEqual([["same"]]);
+  });
+});

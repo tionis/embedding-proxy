@@ -16,7 +16,7 @@ Backend error handling and API review (2026-12-07). One commit per item or group
 - [x] Cap inputs per request (2048, as OpenAI)
 - [x] Deduplicate repeated inputs within a request
 - [x] Split upstream misses into chunks; cache each chunk as it succeeds, so a failure costs only the failed chunk
-- [ ] Share one upstream call between concurrent requests for the same input (single-flight)
+- [x] Share one upstream call between concurrent requests for the same input (single-flight)
 - [ ] Support `dimensions` (forwarded upstream, part of the cache key)
 - [ ] Canonicalise bare OpenAI model names to `openai/…`, reading legacy cache entries under the bare name
 - [ ] `X-Cache-Hits` / `X-Cache-Misses` response headers (exposed to CORS)
