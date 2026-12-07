@@ -122,7 +122,7 @@ describe("upstream status mapping", () => {
     }));
     expect(res.status).toBe(429);
     expect(res.headers.get("retry-after")).toBe("7");
-    expect((await res.json()).error).toMatchObject({ type: "rate_limit_error", code: "upstream_rate_limited" });
+    expect(((await res.json()) as { error: unknown }).error).toMatchObject({ type: "rate_limit_error", code: "upstream_rate_limited" });
   });
 });
 
@@ -145,7 +145,7 @@ describe("timeout and retries", () => {
 
   function script(steps: (() => Response | Promise<Response>)[]) {
     let calls = 0;
-    globalThis.fetch = (async () => steps[Math.min(calls++, steps.length - 1)]()) as unknown as typeof fetch;
+    globalThis.fetch = (async () => steps[Math.min(calls++, steps.length - 1)]!()) as unknown as typeof fetch;
     return () => calls;
   }
 

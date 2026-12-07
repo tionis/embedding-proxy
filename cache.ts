@@ -106,7 +106,7 @@ export async function handleCacheLookup(req: Request): Promise<Response> {
 
   let body: { keys?: unknown };
   try {
-    body = await req.json();
+    body = await req.json() as typeof body;
   } catch {
     return apiError(400, "Invalid JSON body");
   }

@@ -76,10 +76,10 @@ describe("/v1/embeddings encoding_format", () => {
   test("base64 works for cache hits and upstream misses, preserving order", async () => {
     const key = insertKey();
     putCached(cacheKey(MODEL, "hit"), MODEL, [0.1, 0.2], 1);
-    globalThis.fetch = async () => Response.json({
+    globalThis.fetch = (async () => Response.json({
       data: [{ embedding: [0.3, 0.4], index: 0 }],
       usage: { total_tokens: 1, cost: 0 },
-    });
+    })) as unknown as typeof fetch;
 
     const res = await handleEmbeddings(post("/v1/embeddings", key, {
       model: MODEL, input: ["miss", "hit"], encoding_format: "base64",

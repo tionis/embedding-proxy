@@ -120,7 +120,7 @@ async function fetchOnce(model: string, inputs: string[]): Promise<UpstreamResul
     error?: { message?: string; code?: unknown };
   };
   try {
-    body = await res.json();
+    body = await res.json() as typeof body;
   } catch (err) {
     if (signal.aborted) throw networkError(err);
     throw new UpstreamError("OpenRouter returned a non-JSON response");
