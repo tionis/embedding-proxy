@@ -26,7 +26,7 @@ function insertKey(name: string, budgetUsd: number | null = null): { id: number;
 }
 
 function mockUpstream(embedding: number[], costUsd = 0.0001, tokens = 4) {
-  globalThis.fetch = async () =>
+  (globalThis as { fetch: unknown }).fetch = async () =>
     Response.json({
       data: [{ embedding, index: 0 }],
       usage: { total_tokens: tokens, cost: costUsd },
@@ -34,7 +34,7 @@ function mockUpstream(embedding: number[], costUsd = 0.0001, tokens = 4) {
 }
 
 function mockUpstreamBatch(embeddings: number[][]) {
-  globalThis.fetch = async () =>
+  (globalThis as { fetch: unknown }).fetch = async () =>
     Response.json({
       data: embeddings.map((embedding, index) => ({ embedding, index })),
       usage: { total_tokens: embeddings.length * 4, cost: 0.001 },
@@ -56,7 +56,7 @@ describe("error format", () => {
   test("errors use the OpenAI shape", async () => {
     const res = await handleEmbeddings(embReq("emb_unknown", { model: "m", input: "x" }));
     expect(res.status).toBe(401);
-    expect(await res.json()).toEqual({
+    expect(await res.json() as any).toEqual({
       error: { message: "Invalid or disabled API key", type: "authentication_error", code: null },
     });
   });
@@ -65,7 +65,7 @@ describe("error format", () => {
     const { raw } = insertKey("t");
     const res = await handleEmbeddings(embReq(raw, { input: "x" }));
     expect(res.status).toBe(400);
-    expect((await res.json()).error.type).toBe("invalid_request_error");
+    expect((await res.json() as any).error.type).toBe("invalid_request_error");
   });
 });
 
@@ -116,7 +116,7 @@ describe("input validation", () => {
     const { raw } = insertKey("t");
     const res = await handleEmbeddings(embReq(raw, { input: "hello" }));
     expect(res.status).toBe(400);
-    expect((await res.json()).error.message).toMatch(/model/i);
+    expect((await res.json() as any).error.message).toMatch(/model/i);
   });
 
   test("rejects missing input field", async () => {
@@ -143,7 +143,7 @@ describe("input validation", () => {
     mockUpstreamBatch([[0.1], [0.2]]);
     const res = await handleEmbeddings(embReq(raw, { model: "m", input: ["a", "b"] }));
     expect(res.status).toBe(200);
-    const body = await res.json();
+    const body = await res.json() as any;
     expect(body.data).toHaveLength(2);
   });
 });
@@ -158,13 +158,13 @@ describe("cache hit path", () => {
     putCached(key, model, [0.1, 0.2, 0.3], 4);
 
     let fetchCalled = false;
-    globalThis.fetch = async () => { fetchCalled = true; return Response.json({}); };
+    (globalThis as { fetch: unknown }).fetch = async () => { fetchCalled = true; return Response.json({}); };
 
     const res = await handleEmbeddings(embReq(raw, { model, input: "cached input" }));
     expect(res.status).toBe(200);
     expect(fetchCalled).toBe(false);
 
-    const body = await res.json();
+    const body = await res.json() as any;
     expect(body.data[0].embedding).toEqual([0.1, 0.2, 0.3]);
   });
 
@@ -177,7 +177,7 @@ describe("cache hit path", () => {
     putCached(key0, model, [1, 1, 1], 3);
 
     // Upstream will serve the second input
-    globalThis.fetch = async () =>
+    (globalThis as { fetch: unknown }).fetch = async () =>
       Response.json({
         data: [{ embedding: [2, 2, 2], index: 0 }],
         usage: { total_tokens: 4, cost: 0.0001 },
@@ -185,7 +185,7 @@ describe("cache hit path", () => {
 
     const res = await handleEmbeddings(embReq(raw, { model, input: ["cached", "uncached"] }));
     expect(res.status).toBe(200);
-    const body = await res.json();
+    const body = await res.json() as any;
     expect(body.data).toHaveLength(2);
     // Index ordering must be preserved
     expect(body.data[0].embedding).toEqual([1, 1, 1]);
@@ -199,7 +199,7 @@ describe("cache hit path", () => {
     putCached(cacheKey(model, "b"), model, [0.2], 2);
 
     let fetchCalled = false;
-    globalThis.fetch = async () => { fetchCalled = true; return Response.json({}); };
+    (globalThis as { fetch: unknown }).fetch = async () => { fetchCalled = true; return Response.json({}); };
 
     const res = await handleEmbeddings(embReq(raw, { model, input: ["a", "b"] }));
     expect(res.status).toBe(200);
@@ -217,7 +217,7 @@ describe("upstream fetch path", () => {
 
     const res = await handleEmbeddings(embReq(raw, { model, input: "fresh input" }));
     expect(res.status).toBe(200);
-    const body = await res.json();
+    const body = await res.json() as any;
     expect(body.data[0].embedding).toEqual([0.5, 0.6, 0.7]);
 
     // Verify stored in cache
@@ -228,7 +228,7 @@ describe("upstream fetch path", () => {
 
   test("returns 502 when upstream call fails", async () => {
     const { raw } = insertKey("t");
-    globalThis.fetch = async () => new Response("Internal Server Error", { status: 500 });
+    (globalThis as { fetch: unknown }).fetch = async () => new Response("Internal Server Error", { status: 500 });
 
     const res = await handleEmbeddings(embReq(raw, { model: "m", input: "test" }));
     expect(res.status).toBe(502);
@@ -236,7 +236,7 @@ describe("upstream fetch path", () => {
 
   test("returns 502 when upstream throws a network error", async () => {
     const { raw } = insertKey("t");
-    globalThis.fetch = async () => { throw new Error("Network failure"); };
+    (globalThis as { fetch: unknown }).fetch = async () => { throw new Error("Network failure"); };
 
     const res = await handleEmbeddings(embReq(raw, { model: "m", input: "test" }));
     expect(res.status).toBe(502);
@@ -246,7 +246,7 @@ describe("upstream fetch path", () => {
     const { raw } = insertKey("t");
     mockUpstream([0.1], 0.0001, 7);
 
-    const body = await (await handleEmbeddings(embReq(raw, { model: "m", input: "tok" }))).json();
+    const body = await (await handleEmbeddings(embReq(raw, { model: "m", input: "tok" }))).json() as any;
     expect(body.usage.total_tokens).toBe(7);
     expect(body.usage.prompt_tokens).toBe(7);
   });
@@ -263,12 +263,12 @@ describe("budget enforcement", () => {
     );
 
     let fetchCalled = false;
-    globalThis.fetch = async () => { fetchCalled = true; return Response.json({}); };
+    (globalThis as { fetch: unknown }).fetch = async () => { fetchCalled = true; return Response.json({}); };
 
     const res = await handleEmbeddings(embReq(raw, { model: "m", input: "uncached" }));
     expect(res.status).toBe(429);
     expect(fetchCalled).toBe(false);
-    expect((await res.json()).error).toMatchObject({ type: "insufficient_quota", code: "budget_exceeded" });
+    expect((await res.json() as any).error).toMatchObject({ type: "insufficient_quota", code: "budget_exceeded" });
   });
 
   test("still serves cached content when budget is exhausted", async () => {
@@ -283,7 +283,7 @@ describe("budget enforcement", () => {
 
     const res = await handleEmbeddings(embReq(raw, { model, input: "pre-cached" }));
     expect(res.status).toBe(200);
-    expect((await res.json()).data[0].embedding).toEqual([9, 8, 7]);
+    expect((await res.json() as any).data[0].embedding).toEqual([9, 8, 7]);
   });
 
   test("unlimited budget (null) always allows upstream calls", async () => {
@@ -335,7 +335,7 @@ describe("request logging", () => {
     const model = "m";
     putCached(cacheKey(model, "cached"), model, [1], 2);
 
-    globalThis.fetch = async () =>
+    (globalThis as { fetch: unknown }).fetch = async () =>
       Response.json({
         data: [{ embedding: [2], index: 0 }],
         usage: { total_tokens: 5, cost: 0.001 },
@@ -353,7 +353,7 @@ describe("request logging", () => {
     const { raw } = insertKey("t");
     mockUpstream([0.1, 0.2]);
 
-    const body = await (await handleEmbeddings(embReq(raw, { model: "m", input: "test" }))).json();
+    const body = await (await handleEmbeddings(embReq(raw, { model: "m", input: "test" }))).json() as any;
     expect(body.object).toBe("list");
     expect(body.data[0].object).toBe("embedding");
     expect(body.data[0].index).toBe(0);
@@ -368,7 +368,7 @@ describe("input limits and repeats", () => {
     const { raw } = insertKey("t");
     const res = await handleEmbeddings(embReq(raw, { model: "m", input: Array(2049).fill("x") }));
     expect(res.status).toBe(400);
-    expect((await res.json()).error.message).toMatch(/2048/);
+    expect((await res.json() as any).error.message).toMatch(/2048/);
   });
 
   test("rejects token arrays instead of embedding their string form", async () => {
@@ -382,7 +382,7 @@ describe("input limits and repeats", () => {
   test("sends each distinct input upstream once and fills every position", async () => {
     const { id, raw } = insertKey("t");
     const sent: string[][] = [];
-    globalThis.fetch = (async (_u: string, init: RequestInit) => {
+    (globalThis as { fetch: unknown }).fetch = (async (_u: string, init: RequestInit) => {
       const input = JSON.parse(init.body as string).input as string[];
       sent.push(input);
       return Response.json({
@@ -394,7 +394,7 @@ describe("input limits and repeats", () => {
     const res = await handleEmbeddings(embReq(raw, { model: "m", input: ["a", "a", "b", "a"] }));
     expect(res.status).toBe(200);
     expect(sent).toEqual([["a", "b"]]);
-    const body = await res.json();
+    const body = await res.json() as any;
     expect(body.data.map((d: any) => [d.index, d.embedding[0]])).toEqual([[0, 97], [1, 97], [2, 98], [3, 97]]);
 
     const log = db.query("SELECT input_count, cache_hits, upstream_count FROM requests WHERE key_id = ?").get(id);
@@ -411,7 +411,7 @@ describe("chunked upstream calls", () => {
   function fakeUpstream(failOn: Set<string> = new Set()) {
     const batches: string[][] = [];
     let inFlight = 0, maxInFlight = 0;
-    globalThis.fetch = (async (_u: string, init: RequestInit) => {
+    (globalThis as { fetch: unknown }).fetch = (async (_u: string, init: RequestInit) => {
       const input = JSON.parse(init.body as string).input as string[];
       batches.push(input);
       inFlight++; maxInFlight = Math.max(maxInFlight, inFlight);
@@ -432,7 +432,7 @@ describe("chunked upstream calls", () => {
     const res = await handleEmbeddings(embReq(raw, { model: "m", input: ["t1", "t2", "t3", "t4", "t5"] }));
     expect(res.status).toBe(200);
     expect(up.batches).toEqual([["t1", "t2"], ["t3", "t4"], ["t5"]]);
-    expect((await res.json()).data.map((d: any) => d.embedding[0])).toEqual([1, 2, 3, 4, 5]);
+    expect((await res.json() as any).data.map((d: any) => d.embedding[0])).toEqual([1, 2, 3, 4, 5]);
   });
 
   test("respects the concurrency limit", async () => {
@@ -449,7 +449,7 @@ describe("chunked upstream calls", () => {
     const up = fakeUpstream(new Set(["t3"]));
     const res = await handleEmbeddings(embReq(raw, { model: "m", input: ["t1", "t2", "t3", "t4", "t5"] }));
     expect(res.status).toBe(400);
-    expect((await res.json()).error.message).toMatch(/2 of 5 new inputs were embedded and cached/);
+    expect((await res.json() as any).error.message).toMatch(/2 of 5 new inputs were embedded and cached/);
     expect(up.batches).toEqual([["t1", "t2"], ["t3", "t4"]]); // stops after the failure
 
     const log = db.query("SELECT input_count, cache_hits, upstream_count, cost_usd FROM requests WHERE key_id = ?").get(id);
@@ -466,7 +466,7 @@ describe("chunked upstream calls", () => {
 describe("concurrent requests share upstream calls", () => {
   function slowUpstream(fail = false) {
     const batches: string[][] = [];
-    globalThis.fetch = (async (_u: string, init: RequestInit) => {
+    (globalThis as { fetch: unknown }).fetch = (async (_u: string, init: RequestInit) => {
       const input = JSON.parse(init.body as string).input as string[];
       batches.push(input);
       await Bun.sleep(20);
@@ -487,8 +487,8 @@ describe("concurrent requests share upstream calls", () => {
       handleEmbeddings(embReq(b.raw, { model: "m", input: ["yyy", "z"] })),
     ]);
     expect(batches).toEqual([["xx", "yyy"], ["z"]]);
-    expect((await ra.json()).data.map((d: any) => d.embedding[0])).toEqual([2, 3]);
-    expect((await rb.json()).data.map((d: any) => d.embedding[0])).toEqual([3, 1]);
+    expect((await ra.json() as any).data.map((d: any) => d.embedding[0])).toEqual([2, 3]);
+    expect((await rb.json() as any).data.map((d: any) => d.embedding[0])).toEqual([3, 1]);
 
     const logB = db.query("SELECT cache_hits, upstream_count, cost_usd FROM requests WHERE key_id = ?").get(b.id);
     expect(logB).toEqual({ cache_hits: 1, upstream_count: 1, cost_usd: 0.01 });
@@ -514,7 +514,7 @@ describe("concurrent requests share upstream calls", () => {
 describe("dimensions and model aliases", () => {
   function recordingUpstream() {
     const calls: { model: string; input: string[]; dimensions?: number }[] = [];
-    globalThis.fetch = (async (_u: string, init: RequestInit) => {
+    (globalThis as { fetch: unknown }).fetch = (async (_u: string, init: RequestInit) => {
       const body = JSON.parse(init.body as string);
       calls.push(body);
       const dim = body.dimensions ?? 3;
@@ -530,7 +530,7 @@ describe("dimensions and model aliases", () => {
     const { raw } = insertKey("t");
     const calls = recordingUpstream();
     const r1 = await handleEmbeddings(embReq(raw, { model: "m", input: "x", dimensions: 2 }));
-    expect((await r1.json()).data[0].embedding).toHaveLength(2);
+    expect((await r1.json() as any).data[0].embedding).toHaveLength(2);
     await handleEmbeddings(embReq(raw, { model: "m", input: "x", dimensions: 2 })); // cached
     await handleEmbeddings(embReq(raw, { model: "m", input: "x" }));               // different key
     expect(calls.map(c => c.dimensions)).toEqual([2, undefined]);
@@ -547,7 +547,7 @@ describe("dimensions and model aliases", () => {
 
   test("rejects upstream vectors of the wrong dimension", async () => {
     const { raw } = insertKey("t");
-    globalThis.fetch = (async () => Response.json({ data: [{ index: 0, embedding: [1, 2, 3] }] })) as unknown as typeof fetch;
+    (globalThis as { fetch: unknown }).fetch = (async () => Response.json({ data: [{ index: 0, embedding: [1, 2, 3] }] })) as unknown as typeof fetch;
     const res = await handleEmbeddings(embReq(raw, { model: "m", input: "x", dimensions: 2 }));
     expect(res.status).toBe(502);
   });
@@ -556,7 +556,7 @@ describe("dimensions and model aliases", () => {
     const { raw } = insertKey("t");
     const calls = recordingUpstream();
     const r1 = await handleEmbeddings(embReq(raw, { model: "text-embedding-3-small", input: "x" }));
-    expect((await r1.json()).model).toBe("text-embedding-3-small");
+    expect((await r1.json() as any).model).toBe("text-embedding-3-small");
     expect(calls.map(c => c.model)).toEqual(["openai/text-embedding-3-small"]);
 
     await handleEmbeddings(embReq(raw, { model: "openai/text-embedding-3-small", input: "x" }));
@@ -568,7 +568,7 @@ describe("dimensions and model aliases", () => {
     putCached(cacheKey("text-embedding-3-small", "old"), "text-embedding-3-small", [9, 9], 2);
     const calls = recordingUpstream();
     const res = await handleEmbeddings(embReq(raw, { model: "text-embedding-3-small", input: "old" }));
-    expect((await res.json()).data[0].embedding).toEqual([9, 9]);
+    expect((await res.json() as any).data[0].embedding).toEqual([9, 9]);
     expect(calls).toHaveLength(0);
     // Copied to the canonical key, so the prefixed name hits too
     await handleEmbeddings(embReq(raw, { model: "openai/text-embedding-3-small", input: "old" }));
@@ -580,7 +580,7 @@ describe("cache headers", () => {
   test("report hits and misses for the request", async () => {
     const { raw } = insertKey("t");
     putCached(cacheKey("m", "cached"), "m", [1], 1);
-    globalThis.fetch = (async (_u: string, init: RequestInit) => {
+    (globalThis as { fetch: unknown }).fetch = (async (_u: string, init: RequestInit) => {
       const input = JSON.parse(init.body as string).input as string[];
       return Response.json({ data: input.map((_, index) => ({ index, embedding: [2] })), usage: {} });
     }) as unknown as typeof fetch;

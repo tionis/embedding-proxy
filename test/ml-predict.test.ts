@@ -28,7 +28,7 @@ const servers = ["A", "B"].map(name => Bun.serve({
     return Response.json({ clip: [name === "A" ? 1 : 2, 0.5] });
   },
 }));
-const [A, B] = servers.map(s => `http://localhost:${s.port}`);
+const [A, B] = servers.map(s => `http://localhost:${s.port}`) as [string, string];
 afterAll(() => servers.forEach(s => s.stop(true)));
 
 let n = 0;
@@ -43,7 +43,7 @@ const clipText = { clip: { textual: { modelName: "clipm" } } };
 beforeEach(() => {
   resetDb();
   db.run("INSERT INTO api_keys (key_hash, key_prefix, name) VALUES (?, 'p', 't')", [hashKey("emb_ml")]);
-  setRunnersForTest([A!, B!]);
+  setRunnersForTest([A, B]);
   modes.A = "ok"; modes.B = "ok"; seen.A = 0; seen.B = 0;
 });
 
@@ -85,7 +85,7 @@ describe("/ml/predict", () => {
     modes.A = "500"; modes.B = "badclip";
     const res = await predict(clipText);
     expect(res.status).toBe(502);
-    expect((await res.json()).error).toMatch(/unusable clip/);
+    expect(((await res.json()) as { error: string }).error).toMatch(/unusable clip/);
     expect(cachedRows()).toEqual([]);
   });
 

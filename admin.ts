@@ -98,7 +98,7 @@ function createToken(name: string, budgetUsd?: number | null) {
 
 function updateToken(id: number, fields: { name?: string; enabled?: boolean; budget_usd?: number | null }) {
   const parts: string[] = [];
-  const vals: unknown[] = [];
+  const vals: (string | number | null)[] = [];
   if (fields.name !== undefined)    { parts.push("name = ?");       vals.push(fields.name); }
   if (fields.enabled !== undefined) { parts.push("enabled = ?");    vals.push(fields.enabled ? 1 : 0); }
   if ("budget_usd" in fields)       { parts.push("budget_usd = ?"); vals.push(fields.budget_usd ?? null); }
@@ -246,7 +246,7 @@ export async function handleAdmin(req: Request, path: string): Promise<Response>
 
   const tokenMatch = path.match(/^\/admin\/tokens\/(\d+)$/);
   if (tokenMatch) {
-    const id = parseInt(tokenMatch[1]);
+    const id = parseInt(tokenMatch[1]!);
 
     if ((method === "PATCH" || method === "DELETE") && isManaged(id)) {
       return json({ error: "This key is managed by MANAGED_KEYS_FILE; change it there and restart" }, 409);
