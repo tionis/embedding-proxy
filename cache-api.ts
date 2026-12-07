@@ -5,7 +5,7 @@ import { extractBearer, lookupApiKey } from "./auth";
 import type { ApiKey } from "./db";
 import { getCachedMany, existingKeys, parseEncodingFormat, renderEmbedding, JSON_HEADERS } from "./cache";
 
-/** Vectors are large (~18 KB each as JSON), so full lookups stay modest. */
+/** Vectors are large (~18 KB each in a float response), so full lookups stay modest. */
 export const MAX_LOOKUP_KEYS = 999;
 /** Existence checks return only keys, so they can be much larger. */
 export const MAX_CHECK_KEYS = 10_000;
@@ -47,7 +47,7 @@ export async function handleCacheLookup(req: Request): Promise<Response> {
 
   const found = getCachedMany(keys);
 
-  // Built as a string so cached vectors are spliced in without re-serialising.
+  // Built as a string so each vector is rendered once, straight into the response.
   const hits: string[] = [];
   const misses: string[] = [];
   const seen = new Set<string>();
@@ -61,7 +61,7 @@ export async function handleCacheLookup(req: Request): Promise<Response> {
     hitsByModel.set(hit.model, (hitsByModel.get(hit.model) ?? 0) + 1);
     if (!seen.has(key)) {
       seen.add(key);
-      hits.push(`${JSON.stringify(key)}:{"object":"embedding","embedding":${renderEmbedding(hit.json, format)}}`);
+      hits.push(`${JSON.stringify(key)}:{"object":"embedding","embedding":${renderEmbedding(hit.vector, format)}}`);
     }
   }
 

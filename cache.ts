@@ -25,9 +25,30 @@ export function canonicalModel(model: string): string {
   return MODEL_ALIASES[model] ?? model;
 }
 
-// Vectors are stored as their compact JSON array text, so a cache hit can be
-// spliced into a response without being parsed and re-serialised.
-export type CachedEmbedding = { json: string; tokens: number; model: string };
+// Vectors are stored as little-endian float32 BLOBs: 4 bytes per dimension, about
+// a fifth of their JSON text, and already the wire format of base64 responses.
+export type CachedEmbedding = { vector: Float32Array; tokens: number; model: string };
+
+// Float32Array uses the platform's byte order; the stored and base64 forms are little-endian.
+if (new Uint8Array(new Float32Array([1]).buffer)[3] !== 0x3f) {
+  throw new Error("embedding-proxy needs a little-endian platform");
+}
+
+/** The stored form of a vector. */
+export function toBlob(vector: Float32Array): Uint8Array {
+  return new Uint8Array(vector.buffer, vector.byteOffset, vector.byteLength);
+}
+
+/** A stored BLOB as a vector (copied, so it is 4-byte aligned whatever SQLite returned). */
+export function fromBlob(blob: Uint8Array): Float32Array {
+  if (blob.byteLength % 4 !== 0) throw new Error(`stored vector has ${blob.byteLength} bytes, not a multiple of 4`);
+  return new Float32Array(blob.buffer.slice(blob.byteOffset, blob.byteOffset + blob.byteLength));
+}
+
+/** A vector as a JSON array: each float32 value printed exactly, as OpenAI does. */
+export function vectorJson(vector: Float32Array): string {
+  return JSON.stringify(Array.from(vector));
+}
 
 export const JSON_HEADERS = { "Content-Type": "application/json;charset=utf-8" };
 
@@ -40,14 +61,10 @@ export function parseEncodingFormat(value: unknown): EncodingFormat | null {
   return null;
 }
 
-/**
- * Render a vector as a JSON value for the requested format: the stored array text
- * as-is for "float", or a quoted base64 string of little-endian float32 for "base64".
- */
-export function renderEmbedding(json: string, format: EncodingFormat, vector?: number[]): string {
-  if (format === "float") return json;
-  const f32 = Float32Array.from(vector ?? (JSON.parse(json) as number[]));
-  return '"' + Buffer.from(f32.buffer, f32.byteOffset, f32.byteLength).toString("base64") + '"';
+/** Render a vector as a JSON value: an array for "float", a quoted base64 string of its bytes for "base64". */
+export function renderEmbedding(vector: Float32Array, format: EncodingFormat): string {
+  if (format === "float") return vectorJson(vector);
+  return '"' + Buffer.from(vector.buffer, vector.byteOffset, vector.byteLength).toString("base64") + '"';
 }
 
 // Keeps each IN (...) list well under SQLite's bound-parameter limit.
@@ -67,11 +84,11 @@ export function getCachedMany(keys: string[]): Map<string, CachedEmbedding> {
   db.transaction(() => {
     for (let i = 0; i < unique.length; i += CHUNK) {
       const chunk = unique.slice(i, i + CHUNK);
-      const rows = db.query<{ cache_key: string; embedding: string; tokens: number; model: string }, string[]>(
+      const rows = db.query<{ cache_key: string; embedding: Uint8Array; tokens: number; model: string }, string[]>(
         `SELECT cache_key, embedding, tokens, model FROM embeddings_cache
          WHERE cache_key IN (${chunk.map(() => "?").join(", ")})`
       ).all(...chunk);
-      for (const r of rows) found.set(r.cache_key, { json: r.embedding, tokens: r.tokens, model: r.model });
+      for (const r of rows) found.set(r.cache_key, { vector: fromBlob(r.embedding), tokens: r.tokens, model: r.model });
     }
 
     const hitKeys = [...found.keys()];
@@ -91,14 +108,13 @@ export function getCachedMany(keys: string[]): Map<string, CachedEmbedding> {
   return found;
 }
 
-/** Single-key lookup returning the parsed vector; records the hit. */
+/** Single-key lookup returning the vector as plain numbers; records the hit. */
 export function getCached(key: string): { embedding: number[]; tokens: number } | null {
   const hit = getCachedMany([key]).get(key);
-  return hit ? { embedding: JSON.parse(hit.json), tokens: hit.tokens } : null;
+  return hit ? { embedding: Array.from(hit.vector), tokens: hit.tokens } : null;
 }
 
-/** `json` is the vector's JSON.stringify text, stored verbatim. */
-export type CacheEntry = { key: string; model: string; json: string; tokens: number };
+export type CacheEntry = { key: string; model: string; vector: Float32Array; tokens: number };
 
 /**
  * Insert many entries in one transaction; existing keys are left untouched.
@@ -118,13 +134,13 @@ export function putCachedMany(entries: CacheEntry[]): void {
   );
   db.transaction(() => {
     for (const e of entries) {
-      if (insert.run(e.key, e.model, e.json, e.tokens).changes > 0) used.run(e.key);
+      if (insert.run(e.key, e.model, toBlob(e.vector), e.tokens).changes > 0) used.run(e.key);
     }
   })();
 }
 
 export function putCached(key: string, model: string, embedding: number[], tokens: number): void {
-  putCachedMany([{ key, model, json: JSON.stringify(embedding), tokens }]);
+  putCachedMany([{ key, model, vector: Float32Array.from(embedding), tokens }]);
 }
 
 /** Which of `keys` are cached, without reading vectors or counting hits. */

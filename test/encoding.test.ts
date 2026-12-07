@@ -45,15 +45,16 @@ describe("parseEncodingFormat / renderEmbedding", () => {
     expect(parseEncodingFormat(1)).toBeNull();
   });
 
-  test("float returns the stored JSON verbatim", () => {
-    expect(renderEmbedding("[0.1,-2e-7]", "float")).toBe("[0.1,-2e-7]");
+  test("float is a JSON array of the exact float32 values", () => {
+    const vector = Float32Array.from([0.1, -2e-7, 3]);
+    expect(renderEmbedding(vector, "float")).toBe(JSON.stringify(Array.from(vector)));
+    expect(JSON.parse(renderEmbedding(vector, "float"))).toEqual(f32([0.1, -2e-7, 3]));
   });
 
-  test("base64 is little-endian float32, from JSON text or a parsed vector", () => {
-    const fromJson = JSON.parse(renderEmbedding("[0.5,-1.25,3]", "base64"));
-    const fromVector = JSON.parse(renderEmbedding("ignored", "base64", [0.5, -1.25, 3]));
-    expect(decodeBase64(fromJson)).toEqual([0.5, -1.25, 3]);
-    expect(fromVector).toBe(fromJson);
+  test("base64 is the little-endian float32 bytes", () => {
+    const b64 = JSON.parse(renderEmbedding(Float32Array.from([0.5, -1.25, 3]), "base64"));
+    expect(decodeBase64(b64)).toEqual([0.5, -1.25, 3]);
+    expect(Buffer.from(b64, "base64")).toEqual(Buffer.from([0, 0, 0, 0x3f, 0, 0, 0xa0, 0xbf, 0, 0, 0x40, 0x40]));
   });
 });
 
@@ -68,7 +69,7 @@ describe("/v1/embeddings encoding_format", () => {
     const body = await res.json() as any;
     expect(body).toEqual({
       object: "list",
-      data: [{ object: "embedding", index: 0, embedding: [0.1234567890123, -0.5] }],
+      data: [{ object: "embedding", index: 0, embedding: f32([0.1234567890123, -0.5]) }],
       model: MODEL,
       usage: { prompt_tokens: 2, total_tokens: 2 },
     });
@@ -92,9 +93,9 @@ describe("/v1/embeddings encoding_format", () => {
     expect(decodeBase64(body.data[0].embedding)).toEqual(f32([0.3, 0.4]));
     expect(decodeBase64(body.data[1].embedding)).toEqual(f32([0.1, 0.2]));
 
-    // The miss was cached at full precision, not as float32
+    // The miss was cached as the same float32 values it was served as
     const again = await handleEmbeddings(post("/v1/embeddings", key, { model: MODEL, input: "miss" }));
-    expect(((await again.json()) as any).data[0].embedding).toEqual([0.3, 0.4]);
+    expect(((await again.json()) as any).data[0].embedding).toEqual(f32([0.3, 0.4]));
   });
 
   test("rejects an unknown encoding_format", async () => {
@@ -136,7 +137,7 @@ describe("/v1/cache/lookup", () => {
     expect(res.status).toBe(200);
     expect(res.headers.get("content-type")).toContain("application/json");
     expect(await res.json()).toEqual({
-      hits: { [k1]: { object: "embedding", embedding: [0.25, -1e-8] } },
+      hits: { [k1]: { object: "embedding", embedding: f32([0.25, -1e-8]) } },
       misses: ["missing"],
     });
     const { hit_count } = db.query<{ hit_count: number }, [string]>(

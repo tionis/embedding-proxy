@@ -1,5 +1,6 @@
 import { Database } from "bun:sqlite";
 import { join } from "path";
+import { VECTOR_FORMAT_VERSION } from "./convert-vectors";
 
 const DB_PATH = process.env.DB_PATH ?? join(import.meta.dir, "data.db");
 
@@ -60,7 +61,7 @@ db.run(`
   CREATE TABLE IF NOT EXISTS embeddings_cache (
     cache_key  TEXT    PRIMARY KEY,
     model      TEXT    NOT NULL,
-    embedding  BLOB    NOT NULL,
+    embedding  BLOB    NOT NULL,             -- little-endian float32 (JSON text before user_version 3)
     tokens     INTEGER NOT NULL DEFAULT 0,
     hit_count  INTEGER NOT NULL DEFAULT 0,   -- unused since cache_hits; kept so old DBs need no rewrite
     created_at TEXT    NOT NULL DEFAULT (datetime('now')),
@@ -69,6 +70,26 @@ db.run(`
 `);
 
 migrate(db);
+requireFloat32Vectors(db);
+
+/**
+ * Vectors are stored as float32 BLOBs from format version 3. Older databases are
+ * converted offline by convert-vectors.ts; until then the server refuses to start
+ * rather than mix formats. A database without cached vectors needs no conversion.
+ */
+function requireFloat32Vectors(target: Database) {
+  const { user_version } = target.query<{ user_version: number }, []>("PRAGMA user_version").get()!;
+  if (user_version >= VECTOR_FORMAT_VERSION) return;
+  if (target.query("SELECT 1 FROM embeddings_cache LIMIT 1").get()) {
+    console.error(
+      "FATAL: the cache still holds vectors in the old JSON text format. Stop the server and run " +
+      "`bun run convert-vectors.ts` with the same DB_PATH (in the container: " +
+      "`bun run /app/convert-vectors.ts`), then start it again. See README, \"Converting the vector cache\"."
+    );
+    process.exit(1);
+  }
+  target.run(`PRAGMA user_version = ${VECTOR_FORMAT_VERSION}`);
+}
 
 /**
  * Additive, data-preserving migrations for databases created by older versions.

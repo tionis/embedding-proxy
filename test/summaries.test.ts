@@ -6,6 +6,8 @@ import { getCachedMany, putCachedMany } from "../cache";
 import { checkBudget } from "../auth";
 import { resetDb } from "./setup";
 
+const v = (values: number[]) => Float32Array.from(values);
+
 const admin = (method: string, path: string, body?: object) =>
   handleAdmin(new Request("http://x" + path, {
     method, headers: { Authorization: "Bearer test-admin-key" }, body: body && JSON.stringify(body),
@@ -53,11 +55,11 @@ describe("running totals", () => {
     logRequest(b, "m1", "2026-01-02", 0.04);
 
     putCachedMany([
-      { key: "k1", model: "m1", json: "[1]", tokens: 2 },
-      { key: "k2", model: "m1", json: "[2]", tokens: 3 },
-      { key: "k3", model: "m2", json: "[3]", tokens: 4 },
+      { key: "k1", model: "m1", vector: v([1]), tokens: 2 },
+      { key: "k2", model: "m1", vector: v([2]), tokens: 3 },
+      { key: "k3", model: "m2", vector: v([3]), tokens: 4 },
     ]);
-    putCachedMany([{ key: "k1", model: "m1", json: "[1]", tokens: 2 }]); // duplicate: ignored
+    putCachedMany([{ key: "k1", model: "m1", vector: v([1]), tokens: 2 }]); // duplicate: ignored
     getCachedMany(["k1", "k1", "k2", "k3", "missing"]);
     getCachedMany(["k1"]);
     expect(summaries(db)).toEqual(recount(db));

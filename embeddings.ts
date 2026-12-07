@@ -10,7 +10,7 @@ import {
 /** Same limit as the OpenAI API. */
 export const MAX_INPUTS = 2048;
 
-type Fetched = { json: string; vector: number[]; tokens: number };
+type Fetched = { vector: Float32Array; tokens: number };
 
 /**
  * Upstream fetches in progress, by cache key. A request that misses on a key
@@ -63,12 +63,12 @@ function adoptLegacyEntries(
   const legacyKeys = misses.map(([, i]) => cacheKey(legacyKeyModel, inputs[i]!));
   const legacy = getCachedMany(legacyKeys);
   if (legacy.size === 0) return;
-  const adopted: { key: string; model: string; json: string; tokens: number }[] = [];
+  const adopted: { key: string; model: string; vector: Float32Array; tokens: number }[] = [];
   misses.forEach(([k], j) => {
     const entry = legacy.get(legacyKeys[j]!);
     if (entry && !cached.has(k)) {
       cached.set(k, entry);
-      adopted.push({ key: k, model, json: entry.json, tokens: entry.tokens });
+      adopted.push({ key: k, model, vector: entry.vector, tokens: entry.tokens });
     }
   });
   putCachedMany(adopted);
@@ -161,7 +161,6 @@ export async function handleEmbeddings(req: Request): Promise<Response> {
     claims.set(k, claim);
   }
 
-  // json: the vector's JSON array text (stored form); vector: parsed values, when at hand
   const fetched = new Map<string, Fetched>();   // fetched by this request (paid for here)
   const shared = new Map<string, Fetched>();    // fetched by a concurrent request
   let upstream_tokens = 0;
@@ -191,10 +190,10 @@ export async function handleEmbeddings(req: Request): Promise<Response> {
       // Distribute tokens evenly per cached entry (OpenRouter gives aggregate total)
       const tokensEach = Math.ceil(upstream.tokens / chunk.length);
       chunk.forEach((k, j) => {
-        const vector = upstream.embeddings[j]!;
-        fetched.set(k, { json: JSON.stringify(vector), vector, tokens: tokensEach });
+        // Stored and served as float32, so a vector reads the same fetched or cached.
+        fetched.set(k, { vector: Float32Array.from(upstream.embeddings[j]!), tokens: tokensEach });
       });
-      putCachedMany(chunk.map(k => ({ key: k, model, json: fetched.get(k)!.json, tokens: tokensEach })));
+      putCachedMany(chunk.map(k => ({ key: k, model, vector: fetched.get(k)!.vector, tokens: tokensEach })));
       for (const k of chunk) {
         claims.get(k)!.resolve(fetched.get(k)!);
         claims.delete(k);
@@ -241,16 +240,16 @@ export async function handleEmbeddings(req: Request): Promise<Response> {
   // Every input is either cached or fetched by now; repeats of a fetched input count as hits.
   const results = keys.map((k, index) => {
     const hit = cached.get(k);
-    if (hit) return { index, json: hit.json, vector: undefined, tokens: hit.tokens };
+    if (hit) return { index, vector: hit.vector, tokens: hit.tokens };
     const f = fetched.get(k) ?? shared.get(k)!;
-    return { index, json: f.json, vector: f.vector, tokens: f.tokens };
+    return { index, vector: f.vector, tokens: f.tokens };
   });
 
   const totalTokens = results.reduce((s, r) => s + r.tokens, 0);
 
-  // Built as a string so cached vectors are spliced in without being re-serialised.
+  // Built as a string so each vector is rendered once, straight into the response.
   const data = results.map(r =>
-    `{"object":"embedding","index":${r.index},"embedding":${renderEmbedding(r.json, format, r.vector)}}`
+    `{"object":"embedding","index":${r.index},"embedding":${renderEmbedding(r.vector, format)}}`
   );
   return new Response(
     `{"object":"list","data":[${data.join(",")}],"model":${JSON.stringify(requestedModel)},` +

@@ -3,6 +3,11 @@ import { cacheKey, getCached, putCached, getCachedMany, putCachedMany } from "..
 import { db } from "../db";
 import { resetDb } from "./setup";
 
+/** Values as they come back from float32 storage. */
+const f32 = (v: number[]) => Array.from(Float32Array.from(v));
+
+const v = (values: number[]) => Float32Array.from(values);
+
 // ── cacheKey ──────────────────────────────────────────────────────────────────
 
 describe("cacheKey", () => {
@@ -39,7 +44,7 @@ describe("getCached / putCached", () => {
     putCached(key, "openai/text-embedding-3-small", [0.1, 0.2, 0.3], 4);
     const result = getCached(key);
     expect(result).not.toBeNull();
-    expect(result!.embedding).toEqual([0.1, 0.2, 0.3]);
+    expect(result!.embedding).toEqual(f32([0.1, 0.2, 0.3]));
     expect(result!.tokens).toBe(4);
   });
 
@@ -109,20 +114,20 @@ describe("getCachedMany / putCachedMany", () => {
 
   test("returns hits only and records each hit", () => {
     putCachedMany([
-      { key: "a", model: "m", json: "[1]", tokens: 1 },
-      { key: "b", model: "m", json: "[2]", tokens: 2 },
+      { key: "a", model: "m", vector: v([1]), tokens: 1 },
+      { key: "b", model: "m", vector: v([2]), tokens: 2 },
     ]);
     const found = getCachedMany(["a", "missing", "b"]);
     expect([...found.keys()].sort()).toEqual(["a", "b"]);
-    expect(found.get("b")).toEqual({ json: "[2]", tokens: 2, model: "m" });
+    expect(found.get("b")).toEqual({ vector: v([2]), tokens: 2, model: "m" });
     expect(hits("a")!.hit_count).toBe(1);
     expect(hits("a")!.last_hit).not.toBeNull();
   });
 
   test("a key repeated n times counts n hits", () => {
     putCachedMany([
-      { key: "a", model: "m", json: "[1]", tokens: 1 },
-      { key: "b", model: "m", json: "[2]", tokens: 1 },
+      { key: "a", model: "m", vector: v([1]), tokens: 1 },
+      { key: "b", model: "m", vector: v([2]), tokens: 1 },
     ]);
     getCachedMany(["a", "b", "a", "a"]);
     expect(hits("a")!.hit_count).toBe(3);
@@ -135,20 +140,20 @@ describe("getCachedMany / putCachedMany", () => {
   });
 
   test("handles more keys than one SQL chunk", () => {
-    const entries = Array.from({ length: 1200 }, (_, i) => ({ key: `k${i}`, model: "m", json: `[${i}]`, tokens: 1 }));
+    const entries = Array.from({ length: 1200 }, (_, i) => ({ key: `k${i}`, model: "m", vector: v([i]), tokens: 1 }));
     putCachedMany(entries);
     const found = getCachedMany([...entries.map(e => e.key), "missing"]);
     expect(found.size).toBe(1200);
-    expect(found.get("k1199")!.json).toBe("[1199]");
+    expect(Array.from(found.get("k1199")!.vector)).toEqual([1199]);
     const total = db.query<{ s: number }, []>("SELECT SUM(hit_count) AS s FROM cache_hits").get()!.s;
     expect(total).toBe(1200);
   });
 
   test("putCachedMany never overwrites an existing entry", () => {
-    putCachedMany([{ key: "a", model: "m", json: "[1]", tokens: 1 }]);
+    putCachedMany([{ key: "a", model: "m", vector: v([1]), tokens: 1 }]);
     putCachedMany([
-      { key: "a", model: "m", json: "[9]", tokens: 9 },
-      { key: "b", model: "m", json: "[2]", tokens: 2 },
+      { key: "a", model: "m", vector: v([9]), tokens: 9 },
+      { key: "b", model: "m", vector: v([2]), tokens: 2 },
     ]);
     expect(getCached("a")).toEqual({ embedding: [1], tokens: 1 });
     expect(getCached("b")).toEqual({ embedding: [2], tokens: 2 });

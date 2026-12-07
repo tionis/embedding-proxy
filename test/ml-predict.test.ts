@@ -4,6 +4,7 @@ import { setRunnersForTest, candidateRunners } from "../runners";
 import { db } from "../db";
 import { hashKey } from "../auth";
 import { resetDb } from "./setup";
+import { fromBlob } from "../cache";
 
 // Two fake immich runners; each replies according to its scripted mode.
 type Mode = "ok" | "500" | "400" | "html" | "badclip" | "stringclip" | "hang";
@@ -47,7 +48,9 @@ beforeEach(() => {
   modes.A = "ok"; modes.B = "ok"; seen.A = 0; seen.B = 0;
 });
 
-const cachedRows = () => db.query<{ embedding: string }, []>("SELECT embedding FROM embeddings_cache").all().map(r => r.embedding);
+/** Cached vectors as JSON text, decoded from their float32 BLOBs. */
+const cachedRows = () => db.query<{ embedding: Uint8Array }, []>("SELECT embedding FROM embeddings_cache").all()
+  .map(r => JSON.stringify(Array.from(fromBlob(r.embedding))));
 
 describe("/ml/predict", () => {
   test("serves from the first healthy runner and caches the vector", async () => {

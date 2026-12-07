@@ -254,7 +254,7 @@ Managed keys appear in the admin API with `"managed": 1` and are read-only: `PAT
 
 Each embedding is stored under the SHA-256 key described in [Cache API](#cache-api), so the same input always maps to the same entry, whichever client or device sends it. Cache hits cost nothing and never touch OpenRouter; misses are fetched, validated (one array of finite numbers per input, all the same length) and cached before the response is sent. Malformed upstream data is never cached.
 
-Vectors are stored as their JSON text and spliced into responses without being re-serialised; hit counts live in a separate table so that counting a hit doesn't rewrite the vector's row.
+Vectors are stored as little-endian float32, 4 bytes per dimension: a 4096-dimension vector takes 16 KB instead of about 85 KB as JSON text, and `base64` responses are those bytes as they are. Upstream vectors are float32 values to begin with, so nothing is lost; `float` responses print each value exactly, the same whether the vector was just fetched or came from the cache. Hit counts live in a separate table so that counting a hit doesn't rewrite the vector's row.
 
 ## Budget enforcement
 
@@ -268,7 +268,7 @@ SQLite database with these tables:
 
 - **`api_keys`** — hashed key, name, enabled flag, optional USD budget, `managed` flag (declared in `MANAGED_KEYS_FILE`)
 - **`requests`** — one row per API call: input count, cache hits, upstream tokens, cost in USD
-- **`embeddings_cache`** — the actual cached vectors, as compact JSON text
+- **`embeddings_cache`** — the actual cached vectors, as little-endian float32 BLOBs (JSON text before `user_version` 3; see [Converting the vector cache](#converting-the-vector-cache))
 - **`cache_hits`** — hit count and last use per cache entry (storing counts as a use), kept apart so counting a hit doesn't rewrite the vector's row; `CACHE_MAX_ENTRIES` evicts by last use
 - **`usage_daily`** and **`cache_stats`** — running totals per key, model and day, and per cached model. SQLite triggers update them on every write; the dashboard and budget checks read them instead of scanning `requests` and `embeddings_cache`, so they stay instant as those grow
 
@@ -280,6 +280,20 @@ Two tables grow without bound: `requests` gets a row per API call, and `embeddin
 - `CACHE_MAX_ENTRIES` caps the cache. Entries are evicted least recently used first; an entry counts as used when it is stored and whenever it is served. Evicted inputs are fetched and paid for again when next requested.
 
 Both run a few seconds after startup and then hourly, in small batches so requests keep being served, or at once via `POST /admin/maintenance`. Deleting rows leaves free pages inside the database file rather than shrinking it; the Cache page shows how much, and **Compact database** (`POST /admin/vacuum`) gives the space back. Compacting blocks every request while it runs (about 6 s for a 600 MB database) and needs free disk space about the size of the database.
+
+## Converting the vector cache
+
+Versions before float32 storage kept vectors as JSON text, about five times the size. The server doesn't read that format: on a database that still holds it, it exits at startup with a message pointing here. Convert it once, with the server stopped:
+
+```bash
+# Locally
+DB_PATH=./data.db bun run convert-vectors
+
+# With the container (stop the service first; same volume, same image)
+podman run --rm -v /srv/embeddings:/data:Z ghcr.io/tionis/embedding-proxy:latest bun run /app/convert-vectors.ts
+```
+
+It converts every vector (entries whose text isn't a valid vector are dropped), then compacts the file. It refuses to run while anything else has the database open, and an interrupted run continues where it stopped. On a 5.5 GB database with 150,000 vectors it took 48 s to convert and 30 s to compact, ending at 1.3 GB; compacting needs free disk space about the database's size. A database without cached vectors needs no conversion.
 
 ## Docker
 

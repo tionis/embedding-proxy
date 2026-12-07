@@ -1,7 +1,7 @@
 import { createHash } from "crypto";
 import { db } from "./db";
 import { extractBearer, lookupApiKey } from "./auth";
-import { cacheKey, getCachedMany, putCached, JSON_HEADERS } from "./cache";
+import { cacheKey, getCachedMany, putCached, vectorJson, JSON_HEADERS } from "./cache";
 import { candidateRunners, hasRunners, markRunnerDown } from "./runners";
 import { vectorProblem } from "./vectors";
 import { upstreamMessage } from "./upstream";
@@ -172,7 +172,7 @@ export async function handleMlPredict(req: Request): Promise<Response> {
   const cached = getCachedMany([key]).get(key);
   if (cached) {
     logRequest(apiKey.id, modelName, true);
-    return new Response(`{"clip":${cached.json}}`, { headers: JSON_HEADERS });
+    return new Response(`{"clip":${vectorJson(cached.vector)}}`, { headers: JSON_HEADERS });
   }
 
   let reply: RunnerReply;

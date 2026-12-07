@@ -5,6 +5,9 @@ import { generateKey, hashKey } from "../auth";
 import { cacheKey, keyModel, putCached } from "../cache";
 import { resetDb } from "./setup";
 
+/** Values as they come back from float32 storage. */
+const f32 = (v: number[]) => Array.from(Float32Array.from(v));
+
 // ── Helpers ───────────────────────────────────────────────────────────────────
 
 function embReq(key: string, body: object) {
@@ -165,7 +168,7 @@ describe("cache hit path", () => {
     expect(fetchCalled).toBe(false);
 
     const body = await res.json() as any;
-    expect(body.data[0].embedding).toEqual([0.1, 0.2, 0.3]);
+    expect(body.data[0].embedding).toEqual(f32([0.1, 0.2, 0.3]));
   });
 
   test("partial batch: cache hit + upstream miss are merged correctly", async () => {
@@ -218,12 +221,12 @@ describe("upstream fetch path", () => {
     const res = await handleEmbeddings(embReq(raw, { model, input: "fresh input" }));
     expect(res.status).toBe(200);
     const body = await res.json() as any;
-    expect(body.data[0].embedding).toEqual([0.5, 0.6, 0.7]);
+    expect(body.data[0].embedding).toEqual(f32([0.5, 0.6, 0.7]));
 
     // Verify stored in cache
     const cached = (await import("../cache")).getCached(cacheKey(model, "fresh input"));
     expect(cached).not.toBeNull();
-    expect(cached!.embedding).toEqual([0.5, 0.6, 0.7]);
+    expect(cached!.embedding).toEqual(f32([0.5, 0.6, 0.7]));
   });
 
   test("returns 502 when upstream call fails", async () => {
@@ -403,7 +406,7 @@ describe("request logging", () => {
     expect(body.object).toBe("list");
     expect(body.data[0].object).toBe("embedding");
     expect(body.data[0].index).toBe(0);
-    expect(body.data[0].embedding).toEqual([0.1, 0.2]);
+    expect(body.data[0].embedding).toEqual(f32([0.1, 0.2]));
     expect(body.model).toBe("m");
     expect(body.usage).toMatchObject({ prompt_tokens: expect.any(Number), total_tokens: expect.any(Number) });
   });
