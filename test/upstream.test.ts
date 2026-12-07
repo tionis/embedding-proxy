@@ -1,5 +1,5 @@
 import { describe, test, expect, beforeEach, afterEach } from "bun:test";
-import { fetchEmbeddings, UpstreamError } from "../upstream";
+import { fetchEmbeddings, UpstreamError, upstreamMessage } from "../upstream";
 import { vectorProblem } from "../vectors";
 import { handleEmbeddings } from "../embeddings";
 import { db } from "../db";
@@ -78,5 +78,64 @@ describe("malformed upstream data is never cached", () => {
     }));
     expect(res.status).toBe(502);
     expect(db.query("SELECT COUNT(*) AS n FROM embeddings_cache").get()).toEqual({ n: 0 });
+  });
+});
+
+describe("upstream status mapping", () => {
+  const cases: [number, number, string, string][] = [
+    [400, 400, "invalid_request_error", "upstream_rejected_request"],
+    [404, 400, "invalid_request_error", "upstream_rejected_request"],
+    [413, 400, "invalid_request_error", "upstream_rejected_request"],
+    [422, 400, "invalid_request_error", "upstream_rejected_request"],
+    [429, 429, "rate_limit_error", "upstream_rate_limited"],
+    [402, 503, "insufficient_quota", "upstream_credits_exhausted"],
+    [401, 503, "upstream_error", "upstream_auth_failed"],
+    [403, 503, "upstream_error", "upstream_auth_failed"],
+    [500, 502, "upstream_error", "upstream_error"],
+    [503, 502, "upstream_error", "upstream_error"],
+  ];
+  for (const [upstream, status, type, code] of cases) {
+    test(`OpenRouter ${upstream} → ${status} ${code}`, async () => {
+      respond({ error: { message: "nope" } }, { status: upstream });
+      const err = await fetchEmbeddings("m", ["a"]).catch(e => e);
+      expect(err).toBeInstanceOf(UpstreamError);
+      expect(err).toMatchObject({ status, type, code });
+      expect(err.message).toContain("nope");
+    });
+  }
+
+  test("passes Retry-After through on 429", async () => {
+    respond({ error: { message: "slow down" } }, { status: 429, headers: { "Retry-After": "7" } });
+    expect(await fetchEmbeddings("m", ["a"]).catch(e => e)).toMatchObject({ status: 429, retryAfter: "7" });
+  });
+
+  test("maps an error reported inside a 200 by its code", async () => {
+    respond({ error: { message: "No endpoints found", code: 404 } });
+    expect(await fetchEmbeddings("m", ["a"]).catch(e => e)).toMatchObject({ status: 400, message: expect.stringContaining("No endpoints found") });
+  });
+
+  test("the client gets the mapped status, type and Retry-After", async () => {
+    db.run("INSERT INTO api_keys (key_hash, key_prefix, name) VALUES (?, 'p', 't')", [hashKey("emb_s")]);
+    respond({ error: { message: "slow down" } }, { status: 429, headers: { "Retry-After": "7" } });
+    const res = await handleEmbeddings(new Request("http://x/v1/embeddings", {
+      method: "POST", headers: { Authorization: "Bearer emb_s" }, body: JSON.stringify({ model: "m", input: "a" }),
+    }));
+    expect(res.status).toBe(429);
+    expect(res.headers.get("retry-after")).toBe("7");
+    expect((await res.json()).error).toMatchObject({ type: "rate_limit_error", code: "upstream_rate_limited" });
+  });
+});
+
+describe("upstreamMessage", () => {
+  test("extracts error.message from JSON", () => {
+    expect(upstreamMessage('{"error":{"message":"Input too long"}}')).toBe("Input too long");
+  });
+  test("summarises HTML pages", () => {
+    expect(upstreamMessage("<!doctype html><html>…</html>")).toBe("(HTML error page)");
+  });
+  test("collapses whitespace and truncates long text", () => {
+    const m = upstreamMessage("a  b\n" + "x".repeat(1000));
+    expect(m.startsWith("a b x")).toBe(true);
+    expect(m.length).toBeLessThanOrEqual(301);
   });
 });

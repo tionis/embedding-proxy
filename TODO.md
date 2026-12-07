@@ -7,7 +7,7 @@ Backend error handling and API review (2026-12-07). One commit per item or group
 - [x] Global error handler: JSON 500 with CORS and a server log line; turn off Bun development mode
 - [x] OpenAI-style error bodies on `/v1/*`: `{"error": {"message", "type", "code"}}`
 - [x] Validate upstream vectors before caching (array of finite numbers, expected count, consistent length); never cache bad data
-- [ ] Map upstream statuses: 400/413/422 → 400, 429 → 429 + `Retry-After`, 401/402/403 → 503, 5xx/network → 502, timeout → 504; trim upstream bodies to a message; log upstream failures
+- [x] Map upstream statuses: 400/413/422 → 400, 429 → 429 + `Retry-After`, 401/402/403 → 503, 5xx/network → 502, timeout → 504; trim upstream bodies to a message; log upstream failures
 - [ ] OpenRouter timeout (60 s) and retries (2, with backoff) on network errors and 5xx
 - [ ] Record upstream cost as soon as it is incurred, even if the request later fails
 

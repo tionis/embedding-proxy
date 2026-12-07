@@ -81,7 +81,8 @@ export async function handleEmbeddings(req: Request): Promise<Response> {
       upstream = await fetchEmbeddings(model, missInputs);
     } catch (e) {
       if (!(e instanceof UpstreamError)) throw e;
-      return apiError(e.status, `Upstream error: ${e.message}`);
+      console.error(`OpenRouter call failed (model ${model}, ${missInputs.length} inputs): ${e.status} ${e.message}`);
+      return apiError(e.status, e.message, e.type, e.code, e.retryAfter ? { "Retry-After": e.retryAfter } : {});
     }
 
     upstream_tokens = upstream.tokens;
