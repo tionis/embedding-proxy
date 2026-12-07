@@ -76,10 +76,12 @@ export function mapUpstreamStatus(status: number, message: string, retryAfter: s
 }
 
 /** Call OpenRouter, retrying transient failures with exponential backoff. */
-export async function fetchEmbeddings(model: string, inputs: string[]): Promise<UpstreamResult> {
+export type EmbeddingOptions = { dimensions?: number };
+
+export async function fetchEmbeddings(model: string, inputs: string[], opts: EmbeddingOptions = {}): Promise<UpstreamResult> {
   for (let attempt = 0; ; attempt++) {
     try {
-      return await fetchOnce(model, inputs);
+      return await fetchOnce(model, inputs, opts);
     } catch (err) {
       if (!(err instanceof UpstreamError) || !err.retryable || attempt >= upstreamOptions.retries) throw err;
       console.warn(`OpenRouter attempt ${attempt + 1} failed, retrying: ${err.message}`);
@@ -88,7 +90,7 @@ export async function fetchEmbeddings(model: string, inputs: string[]): Promise<
   }
 }
 
-async function fetchOnce(model: string, inputs: string[]): Promise<UpstreamResult> {
+async function fetchOnce(model: string, inputs: string[], opts: EmbeddingOptions): Promise<UpstreamResult> {
   const signal = AbortSignal.timeout(upstreamOptions.timeoutMs);
   let res: Response;
   try {
@@ -100,7 +102,7 @@ async function fetchOnce(model: string, inputs: string[]): Promise<UpstreamResul
         "Authorization": `Bearer ${process.env.OPENROUTER_API_KEY ?? ""}`,
         "HTTP-Referer": "https://embeddings-nuj.sprites.app",
       },
-      body: JSON.stringify({ model, input: inputs }),
+      body: JSON.stringify({ model, input: inputs, ...(opts.dimensions !== undefined ? { dimensions: opts.dimensions } : {}) }),
     });
   } catch (err) {
     throw networkError(err);
@@ -134,7 +136,7 @@ async function fetchOnce(model: string, inputs: string[]): Promise<UpstreamResul
 
   const cost_usd = body?.usage?.cost ?? headerCost;
   const tokens = body?.usage?.total_tokens ?? 0;
-  return { embeddings: parseData(body?.data, inputs.length), tokens, cost_usd };
+  return { embeddings: parseData(body?.data, inputs.length, opts.dimensions), tokens, cost_usd };
 }
 
 function networkError(err: unknown): UpstreamError {
@@ -148,13 +150,13 @@ function networkError(err: unknown): UpstreamError {
 }
 
 /** Check the data array: one valid vector per input, indexed 0..n-1, all the same length. */
-function parseData(data: unknown, count: number): number[][] {
+function parseData(data: unknown, count: number, dimensions?: number): number[][] {
   if (!Array.isArray(data)) throw new UpstreamError("OpenRouter response has no data array");
   if (data.length !== count) {
     throw new UpstreamError(`OpenRouter returned ${data.length} embeddings for ${count} inputs`);
   }
   const out: number[][] = new Array(count);
-  let dim: number | undefined;
+  let dim: number | undefined = dimensions;
   for (const item of data) {
     const index = item?.index;
     if (!Number.isInteger(index) || index < 0 || index >= count || out[index] !== undefined) {

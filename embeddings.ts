@@ -2,7 +2,10 @@ import { db } from "./db";
 import { apiError } from "./errors";
 import { extractBearer, lookupApiKey, checkBudget } from "./auth";
 import { fetchEmbeddings, upstreamConfigured, UpstreamError, type UpstreamResult } from "./upstream";
-import { cacheKey, getCachedMany, putCachedMany, parseEncodingFormat, renderEmbedding, JSON_HEADERS } from "./cache";
+import {
+  cacheKey, keyModel, canonicalModel, getCachedMany, putCachedMany, parseEncodingFormat, renderEmbedding,
+  JSON_HEADERS, type CachedEmbedding,
+} from "./cache";
 
 /** Same limit as the OpenAI API. */
 export const MAX_INPUTS = 2048;
@@ -47,6 +50,30 @@ function normalizeInput(input: unknown): string[] {
   throw new Error("input must be a string or an array of strings (token arrays are not supported)");
 }
 
+/**
+ * Before aliases were canonicalised, vectors were cached under the bare model name.
+ * For inputs that miss under the canonical key, look for such an entry and copy it
+ * to the canonical key, so nothing has to be fetched (and paid for) again.
+ */
+function adoptLegacyEntries(
+  keys: string[], inputs: string[], legacyKeyModel: string, model: string, cached: Map<string, CachedEmbedding>,
+) {
+  const misses = keys.map((k, i) => [k, i] as const).filter(([k]) => !cached.has(k));
+  if (misses.length === 0) return;
+  const legacyKeys = misses.map(([, i]) => cacheKey(legacyKeyModel, inputs[i]!));
+  const legacy = getCachedMany(legacyKeys);
+  if (legacy.size === 0) return;
+  const adopted: { key: string; model: string; json: string; tokens: number }[] = [];
+  misses.forEach(([k], j) => {
+    const entry = legacy.get(legacyKeys[j]!);
+    if (entry && !cached.has(k)) {
+      cached.set(k, entry);
+      adopted.push({ key: k, model, json: entry.json, tokens: entry.tokens });
+    }
+  });
+  putCachedMany(adopted);
+}
+
 export async function handleEmbeddings(req: Request): Promise<Response> {
   // Auth
   const rawKey = extractBearer(req);
@@ -54,15 +81,25 @@ export async function handleEmbeddings(req: Request): Promise<Response> {
   const apiKey = lookupApiKey(rawKey);
   if (!apiKey) return apiError(401, "Invalid or disabled API key");
 
-  let body: { model?: string; input?: unknown; encoding_format?: string };
+  let body: { model?: unknown; input?: unknown; encoding_format?: unknown; dimensions?: unknown };
   try {
     body = await req.json() as typeof body;
   } catch {
     return apiError(400, "Invalid JSON body");
   }
 
-  const model = body.model;
-  if (!model) return apiError(400, "model is required");
+  const requestedModel = body.model;
+  if (typeof requestedModel !== "string" || !requestedModel || requestedModel.includes("\x00")) {
+    return apiError(400, "model is required");
+  }
+  // Bare OpenAI names are served (and cached) under their openai/ ID.
+  const model = canonicalModel(requestedModel);
+
+  const dimensions = body.dimensions ?? undefined;
+  if (dimensions !== undefined && (!Number.isInteger(dimensions) || (dimensions as number) < 1 || (dimensions as number) > 65536)) {
+    return apiError(400, "dimensions must be a positive integer");
+  }
+  const dims = dimensions as number | undefined;
 
   let inputs: string[];
   try {
@@ -79,8 +116,9 @@ export async function handleEmbeddings(req: Request): Promise<Response> {
   if (!format) return apiError(400, 'encoding_format must be "float" or "base64"');
 
   // One vector per distinct input; repeated inputs are looked up and fetched once.
-  const keys = inputs.map(input => cacheKey(model, input));
+  const keys = inputs.map(input => cacheKey(keyModel(model, dims), input));
   const cached = getCachedMany(keys);
+  if (requestedModel !== model) adoptLegacyEntries(keys, inputs, keyModel(requestedModel, dims), model, cached);
   const missing = new Map<string, string>(); // cache key -> input text, first-occurrence order
   keys.forEach((k, i) => { if (!cached.has(k) && !missing.has(k)) missing.set(k, inputs[i]!); });
 
@@ -141,7 +179,7 @@ export async function handleEmbeddings(req: Request): Promise<Response> {
       chunks.push(missKeys.slice(i, i + embeddingOptions.upstreamBatch));
     }
     await runLimited(chunks, embeddingOptions.concurrency, async (chunk) => {
-      const upstream: UpstreamResult = await fetchEmbeddings(model, chunk.map(k => own.get(k)!));
+      const upstream: UpstreamResult = await fetchEmbeddings(model, chunk.map(k => own.get(k)!), { dimensions: dims });
       upstream_tokens += upstream.tokens;
       cost_usd += upstream.cost_usd;
       // Distribute tokens evenly per cached entry (OpenRouter gives aggregate total)
@@ -204,7 +242,7 @@ export async function handleEmbeddings(req: Request): Promise<Response> {
     `{"object":"embedding","index":${r.index},"embedding":${renderEmbedding(r.json, format, r.vector)}}`
   );
   return new Response(
-    `{"object":"list","data":[${data.join(",")}],"model":${JSON.stringify(model)},` +
+    `{"object":"list","data":[${data.join(",")}],"model":${JSON.stringify(requestedModel)},` +
     `"usage":{"prompt_tokens":${totalTokens},"total_tokens":${totalTokens}}}`,
     { headers: JSON_HEADERS },
   );

@@ -2,7 +2,7 @@ import { describe, test, expect, beforeEach, afterEach } from "bun:test";
 import { handleEmbeddings, embeddingOptions } from "../embeddings";
 import { db } from "../db";
 import { generateKey, hashKey } from "../auth";
-import { cacheKey, putCached } from "../cache";
+import { cacheKey, keyModel, putCached } from "../cache";
 import { resetDb } from "./setup";
 
 // ── Helpers ───────────────────────────────────────────────────────────────────
@@ -508,5 +508,70 @@ describe("concurrent requests share upstream calls", () => {
     const rc = await handleEmbeddings(embReq(a.raw, { model: "m", input: "same" }));
     expect(rc.status).toBe(200);
     expect(batches).toEqual([["same"]]);
+  });
+});
+
+describe("dimensions and model aliases", () => {
+  function recordingUpstream() {
+    const calls: { model: string; input: string[]; dimensions?: number }[] = [];
+    globalThis.fetch = (async (_u: string, init: RequestInit) => {
+      const body = JSON.parse(init.body as string);
+      calls.push(body);
+      const dim = body.dimensions ?? 3;
+      return Response.json({
+        data: body.input.map((_: string, index: number) => ({ index, embedding: Array(dim).fill(0.5) })),
+        usage: { total_tokens: 1, cost: 0 },
+      });
+    }) as unknown as typeof fetch;
+    return calls;
+  }
+
+  test("forwards dimensions and caches per dimension count", async () => {
+    const { raw } = insertKey("t");
+    const calls = recordingUpstream();
+    const r1 = await handleEmbeddings(embReq(raw, { model: "m", input: "x", dimensions: 2 }));
+    expect((await r1.json()).data[0].embedding).toHaveLength(2);
+    await handleEmbeddings(embReq(raw, { model: "m", input: "x", dimensions: 2 })); // cached
+    await handleEmbeddings(embReq(raw, { model: "m", input: "x" }));               // different key
+    expect(calls.map(c => c.dimensions)).toEqual([2, undefined]);
+    expect(db.query("SELECT COUNT(*) AS n FROM embeddings_cache").get()).toEqual({ n: 2 });
+    expect(keyModel("m", 2)).toBe("m#dimensions=2");
+  });
+
+  test("rejects invalid dimensions", async () => {
+    const { raw } = insertKey("t");
+    for (const dimensions of [0, -1, 1.5, "256", 70000]) {
+      expect((await handleEmbeddings(embReq(raw, { model: "m", input: "x", dimensions }))).status).toBe(400);
+    }
+  });
+
+  test("rejects upstream vectors of the wrong dimension", async () => {
+    const { raw } = insertKey("t");
+    globalThis.fetch = (async () => Response.json({ data: [{ index: 0, embedding: [1, 2, 3] }] })) as unknown as typeof fetch;
+    const res = await handleEmbeddings(embReq(raw, { model: "m", input: "x", dimensions: 2 }));
+    expect(res.status).toBe(502);
+  });
+
+  test("bare OpenAI names use the openai/ ID upstream and share its cache", async () => {
+    const { raw } = insertKey("t");
+    const calls = recordingUpstream();
+    const r1 = await handleEmbeddings(embReq(raw, { model: "text-embedding-3-small", input: "x" }));
+    expect((await r1.json()).model).toBe("text-embedding-3-small");
+    expect(calls.map(c => c.model)).toEqual(["openai/text-embedding-3-small"]);
+
+    await handleEmbeddings(embReq(raw, { model: "openai/text-embedding-3-small", input: "x" }));
+    expect(calls).toHaveLength(1);
+  });
+
+  test("adopts vectors cached under a bare name before canonicalisation", async () => {
+    const { raw } = insertKey("t");
+    putCached(cacheKey("text-embedding-3-small", "old"), "text-embedding-3-small", [9, 9], 2);
+    const calls = recordingUpstream();
+    const res = await handleEmbeddings(embReq(raw, { model: "text-embedding-3-small", input: "old" }));
+    expect((await res.json()).data[0].embedding).toEqual([9, 9]);
+    expect(calls).toHaveLength(0);
+    // Copied to the canonical key, so the prefixed name hits too
+    await handleEmbeddings(embReq(raw, { model: "openai/text-embedding-3-small", input: "old" }));
+    expect(calls).toHaveLength(0);
   });
 });

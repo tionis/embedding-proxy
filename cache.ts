@@ -7,6 +7,26 @@ export function cacheKey(model: string, input: string): string {
   return createHash("sha256").update(model + "\x00" + input).digest("hex");
 }
 
+/**
+ * The model part of a text cache key. Requests without `dimensions` keep the plain
+ * model ID (so existing keys stay valid); with it, `<model>#dimensions=<n>`.
+ */
+export function keyModel(model: string, dimensions?: number): string {
+  return dimensions === undefined ? model : `${model}#dimensions=${dimensions}`;
+}
+
+/** Bare OpenAI model names that OpenRouter serves under the `openai/` prefix. */
+const MODEL_ALIASES: Record<string, string> = {
+  "text-embedding-ada-002": "openai/text-embedding-ada-002",
+  "text-embedding-3-small": "openai/text-embedding-3-small",
+  "text-embedding-3-large": "openai/text-embedding-3-large",
+};
+
+/** The canonical model ID used upstream and in cache keys. */
+export function canonicalModel(model: string): string {
+  return MODEL_ALIASES[model] ?? model;
+}
+
 // Vectors are stored as their compact JSON array text, so a cache hit can be
 // spliced into a response without being parsed and re-serialised.
 export type CachedEmbedding = { json: string; tokens: number };
