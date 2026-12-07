@@ -265,3 +265,43 @@ describe("DELETE /admin/cache", () => {
     expect(body.deleted).toBe(0);
   });
 });
+
+describe("targeted cache deletion", () => {
+  beforeEach(() => {
+    resetDb();
+    db.run("INSERT INTO embeddings_cache (cache_key, model, embedding, tokens) VALUES ('a','m1','[1]',0), ('b','m1','[2]',0), ('c','m2','[3]',0)");
+    db.run("INSERT INTO cache_hits (cache_key, hit_count, last_hit) VALUES ('a',1,'x'), ('c',1,'x')");
+  });
+  const keysLeft = () => db.query<{ cache_key: string }, []>("SELECT cache_key FROM embeddings_cache ORDER BY cache_key").all().map(r => r.cache_key);
+  const hitsLeft = () => db.query<{ cache_key: string }, []>("SELECT cache_key FROM cache_hits ORDER BY cache_key").all().map(r => r.cache_key);
+
+  test("DELETE /admin/cache?model= deletes one model's entries and their hit stats", async () => {
+    const res = await handleAdmin(req("DELETE", "/admin/cache?model=m1"), "/admin/cache");
+    expect(await json(res)).toEqual({ deleted: 2 });
+    expect(keysLeft()).toEqual(["c"]);
+    expect(hitsLeft()).toEqual(["c"]);
+  });
+
+  test("POST /admin/cache/delete deletes listed keys", async () => {
+    const res = await handleAdmin(req("POST", "/admin/cache/delete", { keys: ["a", "c", "nope"] }), "/admin/cache/delete");
+    expect(await json(res)).toEqual({ deleted: 2 });
+    expect(keysLeft()).toEqual(["b"]);
+    expect(hitsLeft()).toEqual([]);
+  });
+
+  test("POST /admin/cache/delete validates keys", async () => {
+    const res = await handleAdmin(req("POST", "/admin/cache/delete", { keys: [] }), "/admin/cache/delete");
+    expect(res.status).toBe(400);
+    expect(keysLeft()).toEqual(["a", "b", "c"]);
+  });
+});
+
+describe("POST /admin/tokens id", () => {
+  beforeEach(resetDb);
+  test("returns the new token's id", async () => {
+    const body = await json(await handleAdmin(req("POST", "/admin/tokens", { name: "with-id" }), "/admin/tokens")) as any;
+    expect(typeof body.id).toBe("number");
+    const detail = await json(await handleAdmin(req("GET", `/admin/tokens/${body.id}`), `/admin/tokens/${body.id}`)) as any;
+    expect(detail.name).toBe("with-id");
+  });
+});

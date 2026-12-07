@@ -89,11 +89,11 @@ function createToken(name: string, budgetUsd?: number | null) {
   const raw = generateKey();
   const hash = hashKey(raw);
   const prefix = raw.slice(0, 12) + "...";
-  db.run(
+  const { lastInsertRowid } = db.run(
     "INSERT INTO api_keys (key_hash, key_prefix, name, budget_usd) VALUES (?, ?, ?, ?)",
     [hash, prefix, name, budgetUsd ?? null]
   );
-  return { key: raw, prefix, name };
+  return { id: Number(lastInsertRowid), key: raw, prefix, name };
 }
 
 function updateToken(id: number, fields: { name?: string; enabled?: boolean; budget_usd?: number | null }) {
@@ -202,9 +202,34 @@ export async function handleAdmin(req: Request, path: string): Promise<Response>
   }
 
   if (method === "DELETE" && path === "/admin/cache") {
+    // ?model=<id> deletes one model's entries (all dimension variants); no query flushes everything.
+    const model = new URL(req.url).searchParams.get("model");
     const deleted = db.transaction(() => {
-      db.run("DELETE FROM cache_hits");
-      return db.run("DELETE FROM embeddings_cache").changes;
+      if (model === null) {
+        db.run("DELETE FROM cache_hits");
+        return db.run("DELETE FROM embeddings_cache").changes;
+      }
+      db.run("DELETE FROM cache_hits WHERE cache_key IN (SELECT cache_key FROM embeddings_cache WHERE model = ?)", [model]);
+      return db.run("DELETE FROM embeddings_cache WHERE model = ?", [model]).changes;
+    })();
+    return json({ deleted });
+  }
+
+  if (method === "POST" && path === "/admin/cache/delete") {
+    const body = await req.json().catch(() => null) as { keys?: unknown } | null;
+    const keys = body?.keys;
+    if (!Array.isArray(keys) || keys.length === 0 || !keys.every(k => typeof k === "string")) {
+      return json({ error: "keys must be a non-empty array of cache key strings" }, 400);
+    }
+    const deleted = db.transaction(() => {
+      let n = 0;
+      for (let i = 0; i < keys.length; i += 500) {
+        const chunk = keys.slice(i, i + 500) as string[];
+        const marks = chunk.map(() => "?").join(", ");
+        db.run(`DELETE FROM cache_hits WHERE cache_key IN (${marks})`, chunk);
+        n += db.run(`DELETE FROM embeddings_cache WHERE cache_key IN (${marks})`, chunk).changes;
+      }
+      return n;
     })();
     return json({ deleted });
   }

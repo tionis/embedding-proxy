@@ -26,7 +26,7 @@ Backend error handling and API review (2026-12-07). One commit per item or group
 - [x] `encoding_format` on `/v1/cache/lookup`
 - [x] Log lookup hits against the API key
 - [x] `POST /v1/cache/check`: keys-only existence check with a higher limit
-- [ ] Admin: delete cache entries by model or by key list
+- [x] Admin: delete cache entries by model or by key list
 
 ## Immich ML
 
@@ -36,5 +36,5 @@ Backend error handling and API review (2026-12-07). One commit per item or group
 
 ## Docs
 
-- [ ] `POST /admin/tokens` returns `id` as documented
+- [x] `POST /admin/tokens` returns `id` as documented
 - [ ] Document that the cache is shared across API keys, and all the changes above (README, `/docs.md`, `/openapi.json`)
