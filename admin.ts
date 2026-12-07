@@ -1,3 +1,5 @@
+import { upstreamConfigured } from "./upstream";
+import { runnerStatus } from "./runners";
 import { db } from "./db";
 import { generateKey, hashKey } from "./auth";
 
@@ -83,7 +85,16 @@ function getToken(id: number) {
     FROM usage_daily WHERE key_id = ? GROUP BY model ORDER BY requests DESC
   `).all(id);
 
-  return { ...key, stats, by_model: byModel };
+  const daily = db.query<{
+    date: string; requests: number; total_inputs: number;
+    cache_hits: number; upstream_count: number; cost_usd: number;
+  }, [number]>(`
+    SELECT day AS date, SUM(requests) AS requests, SUM(inputs) AS total_inputs, SUM(cache_hits) AS cache_hits,
+           SUM(upstream_count) AS upstream_count, SUM(cost_usd) AS cost_usd
+    FROM usage_daily WHERE key_id = ? GROUP BY day ORDER BY day DESC LIMIT 30
+  `).all(id);
+
+  return { ...key, stats, by_model: byModel, daily };
 }
 
 function createToken(name: string, budgetUsd?: number | null) {
@@ -135,8 +146,8 @@ function cacheStats() {
     FROM cache_stats
   `).get()!;
 
-  const byModel = db.query<{ model: string; entries: number; hits: number }, []>(`
-    SELECT model, entries, hits FROM cache_stats ORDER BY entries DESC
+  const byModel = db.query<{ model: string; entries: number; tokens: number; hits: number }, []>(`
+    SELECT model, entries, tokens, hits FROM cache_stats ORDER BY entries DESC
   `).all();
 
   return { ...totals, by_model: byModel };
@@ -198,7 +209,12 @@ export async function handleAdmin(req: Request, path: string): Promise<Response>
   const method = req.method;
 
   if (method === "GET" && path === "/admin/stats") {
-    return json({ global: globalStats(), cache: cacheStats() });
+    return json({
+      global: globalStats(),
+      cache: cacheStats(),
+      upstream_configured: upstreamConfigured(),
+      runners: runnerStatus(),
+    });
   }
 
   if (method === "GET" && path === "/admin/cache") {

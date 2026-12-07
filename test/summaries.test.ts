@@ -84,8 +84,11 @@ describe("running totals", () => {
     expect(tokens[0]).toMatchObject({ total_requests: 2, total_inputs: 6, total_cost_usd: 0.75, last_request: "2026-01-03 12:00:00" });
     const detail = await (await admin("GET", `/admin/tokens/${a}`)).json() as any;
     expect(detail.stats).toMatchObject({ total_requests: 2, first_request: "2026-01-01 12:00:00", last_request: "2026-01-03 12:00:00" });
+    expect(detail.daily.map((d: any) => [d.date, d.cost_usd])).toEqual([["2026-01-03", 0.5], ["2026-01-01", 0.25]]);
     const stats = await (await admin("GET", "/admin/stats")).json() as any;
     expect(stats.global.daily.map((d: any) => d.date)).toEqual(["2026-01-03", "2026-01-01"]);
+    expect(stats.upstream_configured).toBe(true);
+    expect(Array.isArray(stats.runners)).toBe(true);
   });
 
   test("are backfilled from an existing database", () => {

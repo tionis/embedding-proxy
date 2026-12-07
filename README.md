@@ -193,10 +193,10 @@ All admin endpoints require `Authorization: Bearer <ADMIN_KEY>`.
 
 | Method | Path | Description |
 |---|---|---|
-| `GET` | `/admin/stats` | Global usage stats + cache summary |
+| `GET` | `/admin/stats` | Usage totals, last 30 days and per model; cache summary; whether OpenRouter is configured; runner health |
 | `GET` | `/admin/tokens` | List all API keys with usage stats |
 | `POST` | `/admin/tokens` | Create a new API key; returns `{id, key, prefix, name}` |
-| `GET` | `/admin/tokens/:id` | Get a key with per-model breakdown |
+| `GET` | `/admin/tokens/:id` | Get a key with its totals, per-model breakdown and last 30 days |
 | `PATCH` | `/admin/tokens/:id` | Update name, enabled status, or budget (`409` for managed keys) |
 | `DELETE` | `/admin/tokens/:id` | Delete a key (cascades request history; `409` for managed keys) |
 | `GET` | `/admin/cache` | Cache stats by model |
