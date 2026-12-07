@@ -1,799 +1,968 @@
 <!DOCTYPE html>
 <html lang="en">
 <head>
-<meta charset="UTF-8">
-<meta name="viewport" content="width=device-width, initial-scale=1.0">
-<title>Embedding Proxy — Dashboard</title>
+<meta charset="UTF-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1" />
+<title>Embedding proxy</title>
 <style>
-  *, *::before, *::after { box-sizing: border-box; margin: 0; padding: 0; }
   :root {
-    --bg: #0f1117; --surface: #1a1d27; --border: #2a2d3a;
-    --text: #e2e8f0; --muted: #64748b; --accent: #6366f1;
-    --green: #22c55e; --red: #ef4444; --yellow: #eab308;
+    color-scheme: light dark;
+    --bg: #F4F6F9;
+    --surface: #FFFFFF;
+    --ink: #172033;
+    --muted: #5B6478;
+    --rule: #DCE1E8;
+    --soft: #EEF1F5;
+    --hit: #2B59C3;      /* inputs answered from the cache */
+    --fetched: #B87F00;  /* inputs fetched (and paid for) upstream */
+    --danger: #B42318;
+    --ok: #1F7A4D;
+    --focus: #2B59C3;
+    --radius: 6px;
   }
-  body { background: var(--bg); color: var(--text); font-family: system-ui, sans-serif; font-size: 14px; }
+  @media (prefers-color-scheme: dark) {
+    :root {
+      --bg: #12161F;
+      --surface: #1A1F2B;
+      --ink: #E6E9EF;
+      --muted: #9AA3B5;
+      --rule: #2C3445;
+      --soft: #222939;
+      --hit: #7097F2;
+      --fetched: #C08A26;
+      --danger: #F0817A;
+      --ok: #5BC08A;
+      --focus: #7097F2;
+    }
+  }
 
-  #app { display: flex; min-height: 100vh; }
-  nav { width: 200px; background: var(--surface); border-right: 1px solid var(--border);
-        padding: 24px 0; display: flex; flex-direction: column; gap: 4px; flex-shrink: 0; }
-  nav h1 { font-size: 12px; font-weight: 700; color: var(--muted); text-transform: uppercase;
-            letter-spacing: .08em; padding: 0 16px 12px; }
-  nav a { display: block; color: var(--muted); text-decoration: none;
-          padding: 8px 16px; font-size: 14px; transition: background .15s, color .15s; }
-  nav a:hover, nav a.active { background: rgba(99,102,241,.15); color: var(--text); }
-  main { flex: 1; padding: 32px; overflow-y: auto; }
+  * { box-sizing: border-box; }
+  html { -webkit-text-size-adjust: 100%; }
+  body {
+    margin: 0; background: var(--bg); color: var(--ink);
+    font: 15px/1.5 system-ui, -apple-system, "Segoe UI", Roboto, "Helvetica Neue", sans-serif;
+    font-variant-numeric: tabular-nums;
+  }
+  a { color: inherit; text-underline-offset: 3px; text-decoration-color: color-mix(in srgb, currentColor 40%, transparent); }
+  a:hover { text-decoration-color: currentColor; }
+  :focus-visible { outline: 2px solid var(--focus); outline-offset: 2px; border-radius: 3px; }
+  .id { white-space: nowrap; }
+  code, .id { font-family: ui-monospace, "SF Mono", "Cascadia Mono", Menlo, Consolas, monospace; font-size: 0.88em; }
+  [hidden] { display: none !important; }
+  .sr-only { position: absolute; width: 1px; height: 1px; overflow: hidden; clip: rect(0 0 0 0); white-space: nowrap; }
 
-  .cards { display: grid; grid-template-columns: repeat(auto-fill, minmax(170px, 1fr)); gap: 16px; margin-bottom: 28px; }
-  .card { background: var(--surface); border: 1px solid var(--border); border-radius: 10px; padding: 18px; }
-  .card .label { font-size: 11px; color: var(--muted); margin-bottom: 6px; text-transform: uppercase; letter-spacing: .06em; }
-  .card .value { font-size: 24px; font-weight: 700; }
-  .card .sub   { font-size: 12px; color: var(--muted); margin-top: 4px; }
+  /* Top bar */
+  .bar { background: var(--surface); border-bottom: 1px solid var(--rule); }
+  .bar-inner { max-width: 1120px; margin: 0 auto; padding: 0 24px; display: flex; align-items: center; gap: 28px; min-height: 56px; flex-wrap: wrap; }
+  .wordmark { font-weight: 650; font-size: 16px; letter-spacing: -0.01em; text-decoration: none; display: flex; align-items: center; gap: 9px; }
+  .wordmark svg { display: block; }
+  .nav { display: flex; gap: 4px; flex-wrap: wrap; }
+  .nav a { text-decoration: none; padding: 6px 10px; border-radius: 5px; color: var(--muted); }
+  .nav a:hover { color: var(--ink); background: var(--soft); }
+  .nav a[aria-current="page"] { color: var(--ink); background: var(--soft); font-weight: 560; }
+  .health { margin-left: auto; display: flex; gap: 16px; font-size: 13px; color: var(--muted); flex-wrap: wrap; }
+  .health span { display: inline-flex; align-items: center; gap: 6px; }
+  .dot { width: 8px; height: 8px; border-radius: 50%; background: var(--muted); flex: none; }
+  .dot.ok { background: var(--ok); }
+  .dot.bad { background: var(--danger); }
 
-  .table-wrap { background: var(--surface); border: 1px solid var(--border); border-radius: 10px; overflow: hidden; margin-bottom: 28px; }
-  table { width: 100%; border-collapse: collapse; }
-  th { background: rgba(255,255,255,.03); text-align: left; padding: 9px 14px;
-       font-size: 11px; color: var(--muted); text-transform: uppercase; letter-spacing: .06em;
-       border-bottom: 1px solid var(--border); }
-  td { padding: 11px 14px; border-bottom: 1px solid var(--border); vertical-align: middle; }
-  tr:last-child td { border-bottom: none; }
-  tr:hover td { background: rgba(255,255,255,.02); }
+  main { max-width: 1120px; margin: 0 auto; padding: 32px 24px 64px; }
+  h1 { font-size: 28px; line-height: 1.2; font-weight: 650; letter-spacing: -0.02em; margin: 0; }
+  h2 { font-size: 17px; font-weight: 620; margin: 0 0 12px; letter-spacing: -0.005em; }
+  p { margin: 0 0 12px; }
+  .quiet { color: var(--muted); }
+  .small { font-size: 13px; }
+  .page-head { display: flex; align-items: center; gap: 8px 16px; flex-wrap: wrap; margin-bottom: 24px; }
+  .page-head .actions { margin-left: auto; display: flex; gap: 8px; flex-wrap: wrap; }
+  .crumb { font-size: 14px; margin-bottom: 8px; }
+  section { margin-top: 40px; }
 
-  .badge { display: inline-block; padding: 2px 8px; border-radius: 99px; font-size: 11px; font-weight: 600; }
-  .badge-green { background: rgba(34,197,94,.15); color: var(--green); }
-  .badge-red   { background: rgba(239,68,68,.15);  color: var(--red); }
-  .badge-managed { background: rgba(148,163,184,.15); color: var(--muted); }
+  /* The overview's headline: what the cache did this month, in words */
+  .lede { font-size: 24px; line-height: 1.38; font-weight: 450; letter-spacing: -0.015em; max-width: 34em; margin: 4px 0 6px; }
+  .lede strong { font-weight: 680; }
+  .lede-sub { color: var(--muted); max-width: 54em; margin-bottom: 24px; }
 
-  .btn { display: inline-flex; align-items: center; gap: 6px; padding: 7px 14px;
-         border-radius: 7px; border: 1px solid var(--border); font-size: 13px;
-         cursor: pointer; background: var(--surface); color: var(--text); transition: background .15s; }
-  .btn:hover { background: var(--border); }
-  .btn-primary { background: var(--accent); border-color: var(--accent); color: #fff; }
-  .btn-primary:hover { background: #4f46e5; }
-  .btn-danger  { color: var(--red); border-color: rgba(239,68,68,.4); }
-  .btn-danger:hover { background: rgba(239,68,68,.1); }
-  .btn-sm { padding: 4px 10px; font-size: 12px; }
+  .panel { background: var(--surface); border: 1px solid var(--rule); border-radius: var(--radius); }
+  .grid-2 { display: grid; grid-template-columns: minmax(0, 3fr) minmax(0, 2fr); gap: 32px; }
+  @media (max-width: 860px) { .grid-2 { grid-template-columns: minmax(0, 1fr); gap: 0; } }
 
-  .modal-bg { position: fixed; inset: 0; background: rgba(0,0,0,.6); display: flex;
-              align-items: center; justify-content: center; z-index: 100; }
-  .modal    { background: var(--surface); border: 1px solid var(--border); border-radius: 12px;
-              padding: 28px; width: 420px; max-width: 95vw; }
-  .modal h2 { font-size: 16px; margin-bottom: 20px; }
-  .field    { margin-bottom: 16px; }
-  .field label { display: block; font-size: 11px; color: var(--muted); margin-bottom: 6px;
-                 text-transform: uppercase; letter-spacing: .06em; }
-  .field input { width: 100%; background: var(--bg); border: 1px solid var(--border);
-                 color: var(--text); padding: 9px 12px; border-radius: 7px; font-size: 14px; }
-  .field input:focus { outline: none; border-color: var(--accent); }
-  .field .hint { font-size: 12px; color: var(--muted); margin-top: 5px; }
-  .modal-actions { display: flex; gap: 10px; justify-content: flex-end; margin-top: 20px; }
+  /* Chart */
+  .chart { padding: 16px 16px 8px; position: relative; }
+  .chart-head { display: flex; align-items: baseline; gap: 6px 20px; flex-wrap: wrap; margin-bottom: 8px; font-size: 13px; color: var(--muted); }
+  .chart-head .title { color: var(--ink); font-weight: 600; font-size: 14px; margin-right: auto; }
+  .key { display: inline-flex; align-items: center; gap: 6px; }
+  .swatch { width: 10px; height: 10px; border-radius: 2px; display: inline-block; }
+  .swatch.hit { background: var(--hit); }
+  .swatch.fetched { background: var(--fetched); }
+  .plot { width: 100%; height: 200px; display: block; touch-action: pan-y; }
+  .plot svg { display: block; overflow: visible; }
+  .plot:focus-visible { outline-offset: 4px; }
+  .plot text { fill: var(--muted); font-size: 11px; }
+  .plot .grid { stroke: var(--rule); stroke-width: 1; }
+  .plot .base { stroke: var(--muted); stroke-width: 1; opacity: .6; }
+  .plot .hit { fill: var(--hit); }
+  .plot .fetched { fill: var(--fetched); }
+  .plot .sel { fill: var(--ink); opacity: .06; }
+  .tip {
+    position: absolute; pointer-events: none; background: var(--surface); color: var(--ink);
+    border: 1px solid var(--rule); border-radius: 5px; padding: 8px 10px; font-size: 13px; line-height: 1.45;
+    box-shadow: 0 4px 14px rgb(0 0 0 / .12); white-space: nowrap; z-index: 2;
+  }
+  .tip b { font-weight: 620; }
+  details.as-table { border-top: 1px solid var(--rule); margin: 8px -16px 0; padding: 8px 16px 0; }
+  details.as-table summary { cursor: pointer; color: var(--muted); font-size: 13px; padding: 2px 0 8px; width: max-content; }
 
-  .key-box { background: var(--bg); border: 1px solid var(--border); border-radius: 7px;
-             padding: 12px; font-family: monospace; font-size: 12px; word-break: break-all;
-             color: var(--green); margin: 12px 0; }
+  /* Tables */
+  .table-wrap { overflow-x: auto; }
+  table { width: 100%; border-collapse: collapse; font-size: 14px; }
+  th { text-align: left; font-weight: 560; color: var(--muted); font-size: 13px; padding: 10px 14px; border-bottom: 1px solid var(--rule); white-space: nowrap; }
+  td { padding: 11px 14px; border-bottom: 1px solid var(--rule); vertical-align: middle; }
+  tr:last-child td { border-bottom: 0; }
+  th.num, td.num { text-align: right; white-space: nowrap; }
+  td.actions { text-align: right; white-space: nowrap; }
+  td.actions button + button { margin-left: 4px; }
+  .empty { padding: 28px 16px; color: var(--muted); text-align: center; }
+  .empty p { margin-bottom: 14px; }
+  .name { font-weight: 560; }
+  .tag { display: inline-block; font-size: 12px; line-height: 18px; padding: 0 7px; border-radius: 9px; border: 1px solid var(--rule); color: var(--muted); margin-left: 6px; vertical-align: 1px; white-space: nowrap; }
+  .tag.off { color: var(--danger); border-color: color-mix(in srgb, var(--danger) 45%, transparent); }
+  .page-head .tag { margin-left: 0; }
 
-  .toolbar { display: flex; align-items: center; justify-content: space-between; margin-bottom: 20px; }
-  .toolbar h2 { font-size: 18px; font-weight: 600; }
-  .toolbar-left { display: flex; align-items: center; gap: 12px; }
+  /* Budget meter: neutral until it needs attention */
+  .meter { display: grid; gap: 4px; min-width: 140px; }
+  .meter .track { height: 6px; border-radius: 3px; background: var(--soft); overflow: hidden; }
+  .meter .fill { height: 100%; border-radius: 3px; background: var(--muted); }
+  .meter.near .fill { background: var(--ink); }
+  .meter.over .fill { background: var(--danger); }
+  .meter.over .label { color: var(--danger); }
+  .meter .label { font-size: 13px; }
 
-  .section-title { font-size: 11px; font-weight: 700; color: var(--muted); text-transform: uppercase;
-                   letter-spacing: .08em; margin-bottom: 12px; margin-top: 4px; }
+  .facts { display: flex; flex-wrap: wrap; gap: 12px 32px; margin: 0 0 28px; }
+  .facts div { display: grid; align-content: start; }
+  .facts dt { color: var(--muted); font-size: 13px; }
+  .facts dd { margin: 0; }
 
-  .progress { height: 5px; background: var(--border); border-radius: 3px; overflow: hidden; margin-top: 5px; min-width: 80px; }
-  .progress-bar { height: 100%; background: var(--accent); border-radius: 3px; }
-  .progress-bar.warn { background: var(--yellow); }
-  .progress-bar.over { background: var(--red); }
+  /* Buttons */
+  button {
+    font: inherit; font-size: 14px; line-height: 20px; padding: 7px 14px; border-radius: 5px; cursor: pointer;
+    border: 1px solid var(--rule); background: var(--surface); color: var(--ink);
+  }
+  button:hover { border-color: var(--muted); }
+  button.primary { background: var(--ink); color: var(--surface); border-color: var(--ink); }
+  button.primary:hover { opacity: .9; }
+  button.danger { color: var(--danger); }
+  button.danger:hover { border-color: var(--danger); }
+  button.danger.solid { background: var(--danger); color: var(--surface); border-color: var(--danger); }
+  button.small { font-size: 13px; padding: 3px 10px; }
+  button:disabled { opacity: .55; cursor: default; }
 
-  .mono { font-family: monospace; font-size: 12px; color: var(--muted); }
-  .hidden { display: none !important; }
-  .empty { padding: 36px; text-align: center; color: var(--muted); }
+  .zone { margin-top: 48px; padding: 18px 20px; border: 1px solid color-mix(in srgb, var(--danger) 35%, var(--rule)); border-radius: var(--radius); display: flex; gap: 16px; align-items: center; flex-wrap: wrap; }
+  .zone p { margin: 0; flex: 1 1 320px; }
 
-  /* Live refresh indicator */
-  .live-badge { display: inline-flex; align-items: center; gap: 6px; font-size: 11px;
-                color: var(--green); padding: 3px 10px; border-radius: 99px;
-                background: rgba(34,197,94,.1); }
-  .live-dot { width: 6px; height: 6px; border-radius: 50%; background: var(--green);
-              animation: pulse 2s ease-in-out infinite; flex-shrink: 0; }
-  @keyframes pulse { 0%, 100% { opacity: 1; } 50% { opacity: 0.3; } }
+  pre { background: var(--surface); border: 1px solid var(--rule); border-radius: var(--radius); padding: 14px 16px; overflow-x: auto; font-size: 13px; line-height: 1.6; margin: 0 0 16px; }
+  pre code { font-size: inherit; }
+  .prose { max-width: 72ch; }
+  .prose h2 { margin-top: 32px; }
+  .copyline { display: flex; gap: 8px; align-items: center; flex-wrap: wrap; margin-bottom: 16px; }
+  .copyline code { background: var(--surface); border: 1px solid var(--rule); border-radius: 5px; padding: 6px 10px; }
 
-  /* Breadcrumb */
-  .breadcrumb { display: flex; align-items: center; gap: 8px; margin-bottom: 20px;
-                color: var(--muted); font-size: 13px; }
-  .breadcrumb a { color: var(--muted); text-decoration: none; transition: color .15s; }
-  .breadcrumb a:hover { color: var(--text); }
-  .breadcrumb .sep { color: var(--border); }
+  /* Dialogs */
+  dialog {
+    border: 1px solid var(--rule); border-radius: 8px; padding: 0; width: min(440px, calc(100vw - 32px));
+    background: var(--surface); color: var(--ink); box-shadow: 0 18px 48px rgb(0 0 0 / .22);
+  }
+  dialog::backdrop { background: rgb(15 20 30 / .45); }
+  dialog form { padding: 22px 24px 20px; display: grid; gap: 16px; }
+  dialog h2 { margin: 0; font-size: 18px; }
+  dialog p { margin: 0; }
+  label { display: grid; gap: 6px; font-size: 14px; font-weight: 560; }
+  label .hint { font-weight: 400; color: var(--muted); font-size: 13px; }
+  input[type=text], input[type=password], input[type=number] {
+    font: inherit; padding: 8px 10px; border: 1px solid var(--rule); border-radius: 5px; background: var(--bg); color: var(--ink); width: 100%;
+  }
+  input:focus-visible { outline: 2px solid var(--focus); outline-offset: 0; }
+  .dialog-actions { display: flex; justify-content: flex-end; gap: 8px; margin-top: 4px; flex-wrap: wrap; }
+  .secret { font-family: ui-monospace, Menlo, Consolas, monospace; font-size: 13px; padding: 10px 12px; border-radius: 5px; background: var(--bg); border: 1px solid var(--rule); word-break: break-all; user-select: all; }
+  .error-text { color: var(--danger); font-size: 14px; }
 
-  /* Token name link */
-  .token-link { color: var(--text); text-decoration: none; font-weight: 600; }
-  .token-link:hover { color: var(--accent); }
+  /* Sign-in */
+  .signin { max-width: 380px; margin: 12vh auto 0; padding: 0 24px; }
+  .signin h1 { font-size: 24px; margin-bottom: 8px; }
+  .signin form { display: grid; gap: 14px; margin-top: 20px; }
 
-  /* Docs page */
-  .docs { max-width: 760px; }
-  .docs h2 { font-size: 22px; font-weight: 700; margin-bottom: 6px; }
-  .docs .lead { color: var(--muted); margin-bottom: 36px; line-height: 1.6; }
-  .docs h3 { font-size: 13px; font-weight: 700; text-transform: uppercase; letter-spacing: .07em;
-             color: var(--muted); margin: 32px 0 14px; padding-bottom: 8px; border-bottom: 1px solid var(--border); }
-  .docs p  { line-height: 1.7; color: #cbd5e1; margin-bottom: 12px; }
-  .docs ul { padding-left: 20px; color: #cbd5e1; line-height: 1.9; margin-bottom: 12px; }
-  .docs pre { background: var(--bg); border: 1px solid var(--border); border-radius: 8px;
-              padding: 16px; overflow-x: auto; margin: 12px 0 20px; font-size: 13px; line-height: 1.6; }
-  .docs code { font-family: monospace; }
-  .docs .inline-code { background: rgba(255,255,255,.07); border-radius: 4px;
-                       padding: 1px 6px; font-family: monospace; font-size: 13px; }
-  .docs .method { display: inline-block; padding: 2px 8px; border-radius: 5px; font-size: 12px;
-                  font-weight: 700; font-family: monospace; margin-right: 8px; }
-  .docs .post { background: rgba(99,102,241,.2); color: #a5b4fc; }
-  .docs .get  { background: rgba(34,197,94,.15); color: #86efac; }
-  .docs .del  { background: rgba(239,68,68,.15); color: #fca5a5; }
-  .docs .patch { background: rgba(234,179,8,.15); color: #fde047; }
-  .docs .endpoint { background: var(--surface); border: 1px solid var(--border); border-radius: 8px;
-                    padding: 14px 16px; margin-bottom: 10px; }
-  .docs .endpoint .path { font-family: monospace; font-size: 14px; }
-  .docs .endpoint .desc { font-size: 13px; color: var(--muted); margin-top: 4px; }
+  .toast { position: fixed; left: 50%; bottom: 24px; transform: translateX(-50%); background: var(--ink); color: var(--surface); padding: 10px 16px; border-radius: 6px; font-size: 14px; max-width: calc(100vw - 32px); z-index: 10; }
+  .toast.bad { background: var(--danger); color: var(--surface); }
+  .updated { margin-top: 40px; font-size: 13px; color: var(--muted); }
+
+  @media (max-width: 640px) {
+    main { padding: 24px 16px 48px; }
+    .bar-inner { padding: 10px 16px; gap: 8px 16px; }
+    .health { margin-left: 0; width: 100%; }
+    .lede { font-size: 20px; }
+    th, td { padding: 9px 10px; }
+  }
 </style>
 </head>
 <body>
-<div id="app">
-  <nav>
-    <h1>Emb Proxy</h1>
-    <a href="#overview">Overview</a>
-    <a href="#tokens">API Tokens</a>
-    <a href="#cache">Cache</a>
-    <a href="#docs">Docs</a>
-  </nav>
-  <main id="content">Loading…</main>
+
+<div id="signin" class="signin" hidden>
+  <h1>Embedding proxy</h1>
+  <p class="quiet">Enter the admin key this server was started with (<code>ADMIN_KEY</code>).</p>
+  <form id="signin-form">
+    <label>Admin key
+      <input id="signin-key" type="password" autocomplete="current-password" required />
+    </label>
+    <p id="signin-error" class="error-text" role="alert" hidden></p>
+    <div><button class="primary" type="submit">Sign in</button></div>
+  </form>
 </div>
 
-<!-- Create token modal -->
-<div id="modal-create" class="modal-bg hidden">
-  <div class="modal">
-    <h2>Create API Token</h2>
-    <div class="field">
-      <label>Name</label>
-      <input id="new-name" type="text" placeholder="e.g. production-app" />
+<div id="app" hidden>
+  <header class="bar">
+    <div class="bar-inner">
+      <a class="wordmark" href="#/">
+        <svg width="18" height="18" viewBox="0 0 18 18" aria-hidden="true">
+          <rect x="1" y="11" width="3" height="6" rx="1" fill="var(--fetched)"/>
+          <rect x="1" y="3" width="3" height="6.5" rx="1" fill="var(--hit)"/>
+          <rect x="7.5" y="13.5" width="3" height="3.5" rx="1" fill="var(--fetched)"/>
+          <rect x="7.5" y="6" width="3" height="6" rx="1" fill="var(--hit)"/>
+          <rect x="14" y="15" width="3" height="2" rx="1" fill="var(--fetched)"/>
+          <rect x="14" y="1" width="3" height="12.5" rx="1" fill="var(--hit)"/>
+        </svg>
+        Embedding proxy
+      </a>
+      <nav class="nav" aria-label="Sections">
+        <a href="#/" data-route="overview">Overview</a>
+        <a href="#/keys" data-route="keys">Keys</a>
+        <a href="#/cache" data-route="cache">Cache</a>
+        <a href="#/api" data-route="api">Using the API</a>
+      </nav>
+      <div class="health" id="health"></div>
     </div>
-    <div class="field">
-      <label>Upstream Budget (USD)</label>
-      <input id="new-budget" type="number" step="0.01" min="0" placeholder="e.g. 5.00" />
-      <div class="hint">Leave blank for unlimited. Only non-cached requests count against budget.</div>
-    </div>
-    <div class="modal-actions">
-      <button class="btn" onclick="closeCreate()">Cancel</button>
-      <button class="btn btn-primary" onclick="submitCreate()">Create</button>
-    </div>
-  </div>
+  </header>
+  <main id="main"></main>
 </div>
 
-<!-- Edit token modal -->
-<div id="modal-edit" class="modal-bg hidden">
-  <div class="modal">
-    <h2>Edit Token</h2>
-    <input type="hidden" id="edit-id" />
-    <div class="field">
-      <label>Name</label>
-      <input id="edit-name" type="text" />
+<dialog id="key-dialog">
+  <form method="dialog" id="key-form">
+    <h2 id="key-dialog-title">New key</h2>
+    <label>Name
+      <input id="key-name" type="text" required maxlength="100" placeholder="e.g. wiki-sync" />
+    </label>
+    <label>Budget in USD
+      <input id="key-budget" type="number" step="0.01" min="0" placeholder="No limit" />
+      <span class="hint">Only inputs fetched from OpenRouter count. Leave empty for no limit.</span>
+    </label>
+    <p id="key-error" class="error-text" role="alert" hidden></p>
+    <div class="dialog-actions">
+      <button type="button" data-close>Cancel</button>
+      <button type="submit" class="primary" id="key-submit">Create key</button>
     </div>
-    <div class="field">
-      <label>Upstream Budget (USD)</label>
-      <input id="edit-budget" type="number" step="0.01" min="0" placeholder="leave blank for unlimited" />
-      <div class="hint">Only non-cached requests count against budget.</div>
-    </div>
-    <div class="modal-actions">
-      <button class="btn" onclick="closeEdit()">Cancel</button>
-      <button class="btn btn-primary" onclick="submitEdit()">Save</button>
-    </div>
-  </div>
-</div>
+  </form>
+</dialog>
 
-<!-- Key reveal modal -->
-<div id="modal-reveal" class="modal-bg hidden">
-  <div class="modal">
-    <h2>Token Created</h2>
-    <p style="color:var(--muted);font-size:13px">Copy this key now — it will not be shown again.</p>
-    <div id="reveal-key" class="key-box"></div>
-    <div class="modal-actions">
-      <button class="btn btn-primary" onclick="closeReveal()">Done</button>
+<dialog id="reveal-dialog">
+  <form method="dialog">
+    <h2>Key created</h2>
+    <p>Copy it now. Only a hash of it is stored, so it can't be shown again.</p>
+    <div class="secret" id="reveal-key"></div>
+    <div class="dialog-actions">
+      <button type="button" id="reveal-copy">Copy key</button>
+      <button type="submit" class="primary">Done</button>
     </div>
-  </div>
-</div>
+  </form>
+</dialog>
+
+<dialog id="confirm-dialog">
+  <form method="dialog">
+    <h2 id="confirm-title"></h2>
+    <p id="confirm-body"></p>
+    <div class="dialog-actions">
+      <button type="button" data-close>Cancel</button>
+      <button type="submit" class="danger solid" id="confirm-ok" value="ok"></button>
+    </div>
+  </form>
+</dialog>
+
+<div id="toast" class="toast" role="status" aria-live="polite" hidden></div>
 
 <script>
-const ADMIN_KEY = (() => {
-  let k = localStorage.getItem('admin_key');
-  if (!k) { k = prompt('Enter admin key:') || ''; localStorage.setItem('admin_key', k); }
-  return k;
-})();
+// ─── Admin key and API ─────────────────────────────────────────────────────
 
-const H = { 'Authorization': `Bearer ${ADMIN_KEY}`, 'Content-Type': 'application/json' };
+let adminKey = localStorage.getItem('admin_key') || '';
+
+class Unauthorized extends Error {}
 
 async function api(method, path, body) {
-  const r = await fetch('/admin' + path, { method, headers: H, body: body ? JSON.stringify(body) : undefined });
-  if (r.status === 401) { localStorage.removeItem('admin_key'); location.reload(); }
-  if (!r.ok) throw new Error(await r.text());
-  return r.json();
-}
-
-// Formatting helpers
-const usd  = n => n == null ? '—' : '$' + Number(n).toFixed(n < 0.01 && n > 0 ? 6 : 4);
-const fmt  = n => { if (n == null) return '—'; if (n>=1e9) return (n/1e9).toFixed(1)+'B'; if (n>=1e6) return (n/1e6).toFixed(1)+'M'; if (n>=1e3) return (n/1e3).toFixed(1)+'K'; return String(n); };
-const pct  = (a, b) => b ? (a/b*100).toFixed(1)+'%' : '—';
-const esc  = s => String(s).replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;').replace(/"/g,'&quot;');
-
-// --- Hash-based routing ---
-
-function parseHash() {
-  const h = location.hash.slice(1) || 'overview';
-  const tokenMatch = h.match(/^tokens\/(\d+)$/);
-  if (tokenMatch) return { page: 'token-detail', id: parseInt(tokenMatch[1]) };
-  if (['overview', 'tokens', 'cache', 'docs'].includes(h)) return { page: h };
-  return { page: 'overview' };
-}
-
-function updateNavActive() {
-  const { page } = parseHash();
-  const top = page === 'token-detail' ? 'tokens' : page;
-  document.querySelectorAll('nav a').forEach(a => {
-    const href = a.getAttribute('href').slice(1);
-    a.classList.toggle('active', href === top);
+  const res = await fetch('/admin' + path, {
+    method,
+    headers: { Authorization: 'Bearer ' + adminKey, 'Content-Type': 'application/json' },
+    body: body === undefined ? undefined : JSON.stringify(body),
   });
+  if (res.status === 401) throw new Unauthorized();
+  const data = await res.json().catch(() => null);
+  if (!res.ok) throw new Error((data && (data.error?.message || data.error)) || `Request failed (${res.status})`);
+  return data;
 }
 
-// --- Auto-refresh ---
-
-let liveTimer = null;
-
-function startAutoRefresh(renderFn, el) {
-  if (liveTimer) clearInterval(liveTimer);
-  liveTimer = setInterval(async () => {
-    try { await renderFn(el); } catch { /* ignore refresh errors */ }
-  }, 15_000);
+function showSignin(message) {
+  stopRefresh();
+  document.getElementById('app').hidden = true;
+  document.getElementById('signin').hidden = false;
+  const err = document.getElementById('signin-error');
+  err.textContent = message || '';
+  err.hidden = !message;
+  document.getElementById('signin-key').focus();
 }
 
-function stopAutoRefresh() {
-  if (liveTimer) { clearInterval(liveTimer); liveTimer = null; }
+function signedOut() {
+  localStorage.removeItem('admin_key');
+  adminKey = '';
+  showSignin('The admin key is no longer accepted. Sign in again.');
 }
 
-// --- Page loader ---
-
-async function loadPage() {
-  stopAutoRefresh();
-  updateNavActive();
-  const el = document.getElementById('content');
-  el.innerHTML = 'Loading…';
-  const { page, id } = parseHash();
+document.getElementById('signin-form').addEventListener('submit', async e => {
+  e.preventDefault();
+  adminKey = document.getElementById('signin-key').value.trim();
   try {
-    if (page === 'overview') {
-      await renderOverview(el);
-      startAutoRefresh(renderOverview, el);
-    } else if (page === 'tokens') {
-      await renderTokens(el);
-    } else if (page === 'token-detail') {
-      await renderTokenDetail(el, id);
-    } else if (page === 'cache') {
-      await renderCache(el);
-      startAutoRefresh(renderCache, el);
-    } else {
-      renderDocs(el);
-    }
-  } catch(e) {
-    el.innerHTML = `<div style="color:var(--red);padding:20px">Error: ${esc(e.message)}</div>`;
-  }
-}
-
-window.addEventListener('hashchange', loadPage);
-
-// --- Render functions ---
-
-function liveBadge() {
-  return `<span class="live-badge"><span class="live-dot"></span>Live · ${new Date().toLocaleTimeString()}</span>`;
-}
-
-async function renderOverview(el) {
-  const { global: g, cache: c } = await api('GET', '/stats');
-  const hitRate = pct(g.cache_hits, g.total_inputs);
-
-  el.innerHTML = `
-    <div class="toolbar">
-      <div class="toolbar-left"><h2>Overview</h2>${liveBadge()}</div>
-    </div>
-    <div class="cards">
-      <div class="card">
-        <div class="label">Total Inputs</div>
-        <div class="value">${fmt(g.total_inputs)}</div>
-        <div class="sub">${fmt(g.total_requests)} API calls</div>
-      </div>
-      <div class="card">
-        <div class="label">Cache Hit Rate</div>
-        <div class="value">${hitRate}</div>
-        <div class="sub">${fmt(g.cache_hits)} hits · ${fmt(g.upstream_count)} upstream</div>
-      </div>
-      <div class="card">
-        <div class="label">Total Cost</div>
-        <div class="value">${usd(g.total_cost_usd)}</div>
-        <div class="sub">${fmt(g.upstream_tokens)} upstream tokens</div>
-      </div>
-      <div class="card">
-        <div class="label">Cached Entries</div>
-        <div class="value">${fmt(c.total_entries)}</div>
-        <div class="sub">${fmt(c.total_hits)} lifetime hits</div>
-      </div>
-    </div>
-
-    ${g.by_model?.length ? `
-    <div class="section-title">By Model</div>
-    <div class="table-wrap">
-      <table>
-        <thead><tr><th>Model</th><th>Inputs</th><th>Cache Hits</th><th>Hit Rate</th><th>Upstream</th><th>Cost</th></tr></thead>
-        <tbody>
-          ${g.by_model.map(m => `<tr>
-            <td class="mono">${esc(m.model)}</td>
-            <td>${fmt(m.total_inputs)}</td>
-            <td>${fmt(m.cache_hits)}</td>
-            <td>${pct(m.cache_hits, m.total_inputs)}</td>
-            <td>${fmt(m.upstream_count)}</td>
-            <td>${usd(m.cost_usd)}</td>
-          </tr>`).join('')}
-        </tbody>
-      </table>
-    </div>` : ''}
-
-    <div class="section-title">Last 30 Days</div>
-    <div class="table-wrap">
-      <table>
-        <thead><tr><th>Date</th><th>Inputs</th><th>Cache Hits</th><th>Hit Rate</th><th>Upstream</th><th>Cost</th></tr></thead>
-        <tbody>
-          ${g.daily.length === 0
-            ? '<tr><td colspan="6" class="empty">No requests yet</td></tr>'
-            : g.daily.map(d => `<tr>
-                <td>${d.date}</td>
-                <td>${fmt(d.total_inputs)}</td>
-                <td>${fmt(d.cache_hits)}</td>
-                <td>${pct(d.cache_hits, d.total_inputs)}</td>
-                <td>${fmt(d.upstream_count)}</td>
-                <td>${usd(d.cost_usd)}</td>
-              </tr>`).join('')}
-        </tbody>
-      </table>
-    </div>
-  `;
-}
-
-async function renderTokens(el) {
-  const tokens = await api('GET', '/tokens');
-  el.innerHTML = `
-    <div class="toolbar">
-      <h2>API Tokens</h2>
-      <button class="btn btn-primary" onclick="openCreate()">+ New Token</button>
-    </div>
-    <div class="table-wrap">
-      <table>
-        <thead><tr>
-          <th>Name</th><th>Prefix</th><th>Status</th>
-          <th>Inputs</th><th>Hit Rate</th><th>Cost (upstream)</th><th>Budget</th>
-          <th>Created</th><th></th>
-        </tr></thead>
-        <tbody>
-          ${tokens.length === 0 ? '<tr><td colspan="9" class="empty">No tokens yet</td></tr>' :
-            tokens.map(t => {
-              const hitRate = pct(t.cache_hits, t.total_inputs);
-              const spent = t.total_cost_usd;
-              const budget = t.budget_usd;
-              const frac = budget ? Math.min(1, spent / budget) : null;
-              const barClass = frac > .9 ? 'over' : frac > .7 ? 'warn' : '';
-              return `<tr>
-                <td><a href="#tokens/${t.id}" class="token-link">${esc(t.name)}</a></td>
-                <td class="mono">${esc(t.key_prefix)}</td>
-                <td><span class="badge ${t.enabled ? 'badge-green' : 'badge-red'}">${t.enabled ? 'active' : 'disabled'}</span>${t.managed ? ' <span class="badge badge-managed" title="Declared in MANAGED_KEYS_FILE; read-only here">managed</span>' : ''}</td>
-                <td>${fmt(t.total_inputs)}</td>
-                <td>${hitRate}</td>
-                <td>${usd(spent)}</td>
-                <td style="min-width:120px">${budget != null ? `
-                  <div style="font-size:12px">${usd(spent)} / ${usd(budget)}</div>
-                  <div class="progress"><div class="progress-bar ${barClass}" style="width:${(frac*100).toFixed(1)}%"></div></div>
-                ` : '<span style="color:var(--muted);font-size:12px">unlimited</span>'}</td>
-                <td style="color:var(--muted);font-size:12px">${t.created_at.slice(0,10)}</td>
-                <td style="white-space:nowrap">${t.managed ? `
-                  <span style="color:var(--muted);font-size:12px" title="Change it in MANAGED_KEYS_FILE and restart">read-only</span>` : `
-                  <button class="btn btn-sm" onclick="openEdit(${t.id},'${esc(t.name)}',${budget ?? 'null'})">Edit</button>
-                  <button class="btn btn-sm" style="margin-left:4px" onclick="toggleToken(${t.id},${!t.enabled})">${t.enabled ? 'Disable' : 'Enable'}</button>
-                  <button class="btn btn-sm btn-danger" style="margin-left:4px" onclick="deleteToken(${t.id},'${esc(t.name)}')">Delete</button>`}
-                </td>
-              </tr>`;
-            }).join('')}
-        </tbody>
-      </table>
-    </div>
-  `;
-}
-
-async function renderTokenDetail(el, id) {
-  const t = await api('GET', '/tokens/' + id);
-  if (!t || t.error) {
-    el.innerHTML = `<div class="breadcrumb"><a href="#tokens">← API Tokens</a></div>
-      <div style="color:var(--red);padding:20px">Token not found.</div>`;
+    await api('GET', '/cache');
+  } catch (err) {
+    showSignin(err instanceof Unauthorized ? 'That admin key was not accepted.' : `Couldn't reach the server: ${err.message}`);
     return;
   }
-  const s = t.stats;
-  const frac = t.budget_usd ? Math.min(1, s.total_cost_usd / t.budget_usd) : null;
-  const barClass = frac > .9 ? 'over' : frac > .7 ? 'warn' : '';
+  localStorage.setItem('admin_key', adminKey);
+  document.getElementById('signin-key').value = '';
+  start();
+});
 
-  el.innerHTML = `
-    <div class="breadcrumb">
-      <a href="#tokens">API Tokens</a>
-      <span class="sep">/</span>
-      <span>${esc(t.name)}</span>
-    </div>
-    <div class="toolbar">
-      <div class="toolbar-left">
-        <h2>${esc(t.name)}</h2>
-        <span class="badge ${t.enabled ? 'badge-green' : 'badge-red'}">${t.enabled ? 'active' : 'disabled'}</span>${t.managed ? ' <span class="badge badge-managed" title="Declared in MANAGED_KEYS_FILE; read-only here">managed</span>' : ''}
-      </div>
-      <div style="display:flex;gap:8px">${t.managed ? `
-        <span style="color:var(--muted);font-size:12px">Managed by MANAGED_KEYS_FILE — change it there and restart</span>` : `
-        <button class="btn btn-sm" onclick="openEdit(${t.id},'${esc(t.name)}',${t.budget_usd ?? 'null'})">Edit</button>
-        <button class="btn btn-sm" onclick="toggleToken(${t.id},${!t.enabled})">${t.enabled ? 'Disable' : 'Enable'}</button>
-        <button class="btn btn-sm btn-danger" onclick="deleteToken(${t.id},'${esc(t.name)}')">Delete</button>`}
-      </div>
-    </div>
+// ─── Formatting ────────────────────────────────────────────────────────────
 
-    <div style="color:var(--muted);font-size:12px;margin-bottom:24px;display:flex;gap:16px;flex-wrap:wrap">
-      <span>Prefix: <span class="mono" style="color:var(--text)">${esc(t.key_prefix)}</span></span>
-      <span>Created: ${t.created_at.slice(0,10)}</span>
-      ${t.budget_usd != null ? `<span>Budget: ${usd(t.budget_usd)}</span>` : '<span>Budget: unlimited</span>'}
-      ${s.first_request ? `<span>First used: ${s.first_request.slice(0,10)}</span>` : ''}
-      ${s.last_request  ? `<span>Last used: ${s.last_request.slice(0,16).replace('T',' ')}</span>` : ''}
-    </div>
+const compact = new Intl.NumberFormat(undefined, { notation: 'compact', maximumFractionDigits: 1 });
+const whole = new Intl.NumberFormat();
+const num = n => n == null ? '—' : n < 10000 ? whole.format(n) : compact.format(n);
+const usd = n => {
+  if (n == null) return '—';
+  if (n === 0) return '$0';
+  if (Math.abs(n) < 0.01) return '$' + Number(n.toPrecision(2));
+  return '$' + n.toFixed(2);
+};
+const pct = (part, total) => {
+  if (!total) return '—';
+  const p = part / total * 100;
+  return (p >= 99.95 || p < 0.05 ? p.toFixed(0) : p.toFixed(1)) + '%';
+};
+const esc = s => String(s ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[c]);
 
-    <div class="cards">
-      <div class="card">
-        <div class="label">Total Inputs</div>
-        <div class="value">${fmt(s.total_inputs)}</div>
-        <div class="sub">${fmt(s.total_requests)} API calls</div>
+// SQLite datetimes are UTC: "YYYY-MM-DD HH:MM:SS" or "YYYY-MM-DD".
+const parseUtc = s => s ? new Date(s.length > 10 ? s.replace(' ', 'T') + 'Z' : s + 'T00:00:00Z') : null;
+const dayLabel = iso => parseUtc(iso).toLocaleDateString(undefined, { month: 'short', day: 'numeric', timeZone: 'UTC' });
+const dateLabel = s => s ? parseUtc(s).toLocaleDateString(undefined, { year: 'numeric', month: 'short', day: 'numeric' }) : '—';
+function ago(s) {
+  if (!s) return 'Never';
+  const sec = (Date.now() - parseUtc(s).getTime()) / 1000;
+  if (sec < 60) return 'Just now';
+  let div = 60, unit = 'minute';
+  for (const [d, u] of [[60, 'minute'], [3600, 'hour'], [86400, 'day'], [2592000, 'month'], [31536000, 'year']]) {
+    if (sec >= d) { div = d; unit = u; }
+  }
+  const n = Math.floor(sec / div);
+  return `${n} ${unit}${n === 1 ? '' : 's'} ago`;
+}
+
+// ─── Daily chart: answered from the cache vs fetched from upstream ─────────
+
+/** The last 30 UTC days, oldest first, with zeros for days without traffic. */
+function last30(daily) {
+  const byDate = new Map(daily.map(d => [d.date, d]));
+  const out = [];
+  const now = new Date();
+  for (let i = 29; i >= 0; i--) {
+    const date = new Date(Date.UTC(now.getUTCFullYear(), now.getUTCMonth(), now.getUTCDate() - i)).toISOString().slice(0, 10);
+    const row = byDate.get(date);
+    out.push({
+      date,
+      hits: row?.cache_hits ?? 0,
+      fetched: row?.upstream_count ?? 0,
+      inputs: row?.total_inputs ?? 0,
+      cost: row?.cost_usd ?? 0,
+    });
+  }
+  return out;
+}
+
+function niceMax(v) {
+  if (v <= 0) return 1;
+  const p = 10 ** Math.floor(Math.log10(v));
+  for (const m of [1, 1.5, 2, 2.5, 3, 4, 5, 6, 8, 10]) if (m * p >= v) return m * p;
+  return 10 * p;
+}
+
+let chartSeq = 0;
+const charts = new Map(); // element id -> days
+
+function chartBlock(daily, title) {
+  const id = 'chart' + (++chartSeq);
+  const days = last30(daily);
+  charts.set(id, days);
+  const rows = days.slice().reverse().filter(d => d.inputs > 0);
+  return `
+    <div class="panel chart" id="${id}">
+      <div class="chart-head">
+        <span class="title">${esc(title)}</span>
+        <span class="key"><span class="swatch hit"></span>From the cache</span>
+        <span class="key"><span class="swatch fetched"></span>Fetched from OpenRouter</span>
       </div>
-      <div class="card">
-        <div class="label">Cache Hit Rate</div>
-        <div class="value">${pct(s.cache_hits, s.total_inputs)}</div>
-        <div class="sub">${fmt(s.cache_hits)} hits · ${fmt(s.upstream_count)} upstream</div>
-      </div>
-      <div class="card">
-        <div class="label">Total Cost</div>
-        <div class="value">${usd(s.total_cost_usd)}</div>
-        <div class="sub">${fmt(s.upstream_tokens)} upstream tokens</div>
-      </div>
-      ${t.budget_usd != null ? `
-      <div class="card">
-        <div class="label">Budget Used</div>
-        <div class="value">${pct(s.total_cost_usd, t.budget_usd)}</div>
-        <div class="sub">${usd(s.total_cost_usd)} / ${usd(t.budget_usd)}</div>
-        <div class="progress" style="margin-top:8px">
-          <div class="progress-bar ${barClass}" style="width:${(Math.min(1,frac)*100).toFixed(1)}%"></div>
+      <div class="plot" tabindex="0" role="img"
+           aria-label="${esc(title)}, last 30 days: inputs answered from the cache and fetched from OpenRouter. Use the arrow keys to read each day."></div>
+      <div class="tip" hidden></div>
+      <details class="as-table" data-keep="${esc(title)}">
+        <summary>Show as a table</summary>
+        <div class="table-wrap">
+          <table>
+            <thead><tr><th>Day</th><th class="num">Inputs</th><th class="num">From the cache</th><th class="num">Fetched</th><th class="num">Cost</th></tr></thead>
+            <tbody>${rows.length ? rows.map(d => `<tr>
+              <td>${dayLabel(d.date)}</td><td class="num">${num(d.inputs)}</td>
+              <td class="num">${num(d.hits)} <span class="quiet">(${pct(d.hits, d.inputs)})</span></td>
+              <td class="num">${num(d.fetched)}</td><td class="num">${usd(d.cost)}</td></tr>`).join('')
+              : '<tr><td colspan="5" class="empty">No traffic in the last 30 days</td></tr>'}</tbody>
+          </table>
         </div>
-      </div>` : ''}
-    </div>
-
-    ${t.by_model?.length ? `
-    <div class="section-title">By Model</div>
-    <div class="table-wrap">
-      <table>
-        <thead><tr><th>Model</th><th>Requests</th><th>Inputs</th><th>Cache Hits</th><th>Hit Rate</th><th>Upstream</th><th>Cost</th></tr></thead>
-        <tbody>
-          ${t.by_model.map(m => `<tr>
-            <td class="mono">${esc(m.model)}</td>
-            <td>${fmt(m.requests)}</td>
-            <td>${fmt(m.total_inputs)}</td>
-            <td>${fmt(m.cache_hits)}</td>
-            <td>${pct(m.cache_hits, m.total_inputs)}</td>
-            <td>${fmt(m.upstream_count)}</td>
-            <td>${usd(m.cost_usd)}</td>
-          </tr>`).join('')}
-        </tbody>
-      </table>
-    </div>` : `<div class="empty" style="padding:32px;text-align:center;color:var(--muted)">No requests yet for this token</div>`}
-  `;
+      </details>
+    </div>`;
 }
 
-async function renderCache(el) {
-  const c = await api('GET', '/cache');
-  el.innerHTML = `
-    <div class="toolbar">
-      <div class="toolbar-left"><h2>Embedding Cache</h2>${liveBadge()}</div>
-      <button class="btn btn-danger" onclick="purgeCache()">Purge All</button>
-    </div>
-    <div class="cards">
-      <div class="card"><div class="label">Cached Entries</div><div class="value">${fmt(c.total_entries)}</div></div>
-      <div class="card"><div class="label">Lifetime Hits</div><div class="value">${fmt(c.total_hits)}</div></div>
-      <div class="card"><div class="label">Tokens Stored</div><div class="value">${fmt(c.total_tokens)}</div></div>
-    </div>
-    <div class="section-title">By Model</div>
-    <div class="table-wrap">
-      <table>
-        <thead><tr><th>Model</th><th>Entries</th><th>Lifetime Hits</th><th>Hit/Entry</th></tr></thead>
-        <tbody>
-          ${c.by_model.length === 0
-            ? '<tr><td colspan="4" class="empty">Cache is empty</td></tr>'
-            : c.by_model.map(m => `<tr>
-                <td class="mono">${esc(m.model)}</td>
-                <td>${fmt(m.entries)}</td>
-                <td>${fmt(m.hits)}</td>
-                <td>${m.entries ? (m.hits/m.entries).toFixed(1) : '—'}</td>
-              </tr>`).join('')}
-        </tbody>
-      </table>
-    </div>
-  `;
-}
-
-function renderDocs(el) {
-  const base = window.location.origin;
-  el.innerHTML = `<div class="docs">
-  <h2>API Reference</h2>
-  <p class="lead">Drop-in replacement for the OpenAI / OpenRouter embeddings API. Point your clients at
-    <span class="inline-code">${base}</span> and add an API token in the Authorization header.
-    Responses are cached permanently — identical inputs never hit upstream twice.
-    The full reference is at <a href="${base}/docs.md">/docs.md</a> and <a href="${base}/openapi.json">/openapi.json</a>.</p>
-
-  <h3>Authentication</h3>
-  <p>All embedding requests require a Bearer token created in the <strong>API Tokens</strong> tab.</p>
-  <pre><code>Authorization: Bearer emb_xxxxxxxxxxxxxxxx</code></pre>
-  <p>Admin endpoints require the admin key set at server startup (<span class="inline-code">ADMIN_KEY</span> env var).</p>
-
-  <h3>Embeddings</h3>
-  <div class="endpoint">
-    <div><span class="method post">POST</span><span class="path">/v1/embeddings</span></div>
-    <div class="desc">Also available at <span class="inline-code">/api/v1/embeddings</span></div>
-  </div>
-  <p><strong>Request body</strong></p>
-  <pre><code>{
-  "model": "openai/text-embedding-3-small",  // any OpenRouter embedding model
-  "input": "your text here",                 // string or array of up to 2048 strings
-  "encoding_format": "float",                // optional: "float" (default) or "base64"
-  "dimensions": 512                          // optional: shortened vectors, cached separately
-}</code></pre>
-  <p><strong>Response</strong></p>
-  <pre><code>{
-  "object": "list",
-  "data": [
-    { "object": "embedding", "index": 0, "embedding": [0.0023, -0.0091, ...] }
-  ],
-  "model": "openai/text-embedding-3-small",
-  "usage": { "prompt_tokens": 4, "total_tokens": 4 }
-}</code></pre>
-  <p>Batch requests (array input) are handled per-item — cached items are returned instantly while only
-  cache misses are forwarded to OpenRouter, in chunks that are cached as each succeeds. Repeated inputs are
-  fetched once, and concurrent requests for the same input share one upstream call. A token's upstream budget
-  is only debited for the miss portion. <span class="inline-code">X-Cache-Hits</span> and
-  <span class="inline-code">X-Cache-Misses</span> headers report how the request was served.</p>
-
-  <h3>Error responses (/v1/*)</h3>
-  <p>Errors use the OpenAI format: <span class="inline-code">{"error": {"message", "type", "code"}}</span>.</p>
-  <ul>
-    <li><span class="inline-code">400</span> — invalid request, or OpenRouter rejected it (<span class="inline-code">upstream_rejected_request</span>; retrying won't help)</li>
-    <li><span class="inline-code">401</span> — missing or invalid API key</li>
-    <li><span class="inline-code">429</span> — token budget exceeded (<span class="inline-code">budget_exceeded</span>; cached inputs still work) or OpenRouter rate limit (<span class="inline-code">upstream_rate_limited</span>, with <span class="inline-code">Retry-After</span>)</li>
-    <li><span class="inline-code">502</span> — OpenRouter failed or returned malformed data (retried twice first; nothing is cached)</li>
-    <li><span class="inline-code">503</span> — no <span class="inline-code">OPENROUTER_API_KEY</span>, or OpenRouter rejected the proxy's key or credits</li>
-    <li><span class="inline-code">504</span> — OpenRouter did not answer in time</li>
-  </ul>
-
-  <h3>Cache API</h3>
-  <p>Hash inputs locally — hex SHA-256 of <span class="inline-code">model + "\\x00" + text</span>
-  (<span class="inline-code">model#dimensions=N</span> when using <span class="inline-code">dimensions</span>) — and ask the cache directly.
-  The cache is shared by all API keys.</p>
-  <div class="endpoint">
-    <div><span class="method post">POST</span><span class="path">/v1/cache/check</span></div>
-    <div class="desc">Which of up to 10,000 keys are cached: <span class="inline-code">{"keys":[…]}</span> → <span class="inline-code">{"cached":[…],"missing":[…]}</span>, no vectors transferred</div>
-  </div>
-  <div class="endpoint">
-    <div><span class="method post">POST</span><span class="path">/v1/cache/lookup</span></div>
-    <div class="desc">Cached vectors for up to 999 keys: <span class="inline-code">{"keys":[…],"encoding_format":"base64"}</span> → <span class="inline-code">{"hits":{key:{embedding}},"misses":[…]}</span></div>
-  </div>
-
-  <h3>Immich CLIP predict</h3>
-  <div class="endpoint">
-    <div><span class="method post">POST</span><span class="path">/ml/predict</span></div>
-    <div class="desc">Proxy to immich-machine-learning runners for image and text CLIP embeddings. Same multipart/form-data body as the immich <span class="inline-code">/predict</span> endpoint. Requires <span class="inline-code">IMMICH_ML_URLS</span> on the server.</div>
-  </div>
-  <p>Send a multipart/form-data request with two fields:</p>
-  <ul>
-    <li><span class="inline-code">entries</span> — JSON string describing the task and model</li>
-    <li><span class="inline-code">image</span> — image file (for visual CLIP), <strong>or</strong> <span class="inline-code">text</span> — plain string (for textual CLIP)</li>
-  </ul>
-  <p><strong>Image embedding (curl)</strong></p>
-  <pre><code>curl ${base}/ml/predict \\
-  -H "Authorization: Bearer emb_your_token" \\
-  -F 'entries={"clip":{"visual":{"modelName":"ViT-SO400M-16-SigLIP2-384__webli"}}}' \\
-  -F 'image=@/path/to/image.jpg'</code></pre>
-  <p><strong>Text (CLIP textual) embedding (curl)</strong></p>
-  <pre><code>curl ${base}/ml/predict \\
-  -H "Authorization: Bearer emb_your_token" \\
-  -F 'entries={"clip":{"textual":{"modelName":"ViT-SO400M-16-SigLIP2-384__webli"}}}' \\
-  -F 'text=a photo of a cat'</code></pre>
-  <p><strong>Response</strong></p>
-  <pre><code>{
-  "clip": [0.0231, -0.0104, 0.0387, ...]
-}</code></pre>
-  <p>Visual requests also include <span class="inline-code">imageHeight</span> and <span class="inline-code">imageWidth</span> when served from the runner (omitted on cache hits).</p>
-  <p>Single CLIP tasks are cached; other tasks (e.g. facial recognition) are passed through uncached.
-  A runner that fails is marked down and the next healthy one is tried.</p>
-  <p><strong>Error responses</strong></p>
-  <ul>
-    <li><span class="inline-code">401</span> — missing or invalid API key</li>
-    <li><span class="inline-code">400</span> — malformed body or missing fields, or a runner rejected the request</li>
-    <li><span class="inline-code">502</span> — every runner failed or returned unusable data</li>
-    <li><span class="inline-code">503</span> — no <span class="inline-code">IMMICH_ML_URLS</span> configured, or all runners unhealthy</li>
-    <li><span class="inline-code">504</span> — the last runner tried timed out</li>
-  </ul>
-
-  <h3>Models</h3>
-  <div class="endpoint">
-    <div><span class="method get">GET</span><span class="path">/v1/models</span></div>
-    <div class="desc">Lists commonly used embedding models. Also available at <span class="inline-code">/api/v1/models</span></div>
-  </div>
-  <p>Common model IDs accepted by OpenRouter:</p>
-  <ul>
-    <li><span class="inline-code">openai/text-embedding-3-small</span> — fast, cheap, 1536 dims</li>
-    <li><span class="inline-code">openai/text-embedding-3-large</span> — highest quality, 3072 dims</li>
-    <li><span class="inline-code">openai/text-embedding-ada-002</span> — legacy, 1536 dims</li>
-  </ul>
-
-  <h3>Code examples (text embeddings)</h3>
-  <p><strong>curl</strong></p>
-  <pre><code>curl ${base}/v1/embeddings \\
-  -H "Authorization: Bearer emb_your_token" \\
-  -H "Content-Type: application/json" \\
-  -d '{"model":"openai/text-embedding-3-small","input":"hello world"}'</code></pre>
-
-  <p><strong>Python (openai SDK)</strong></p>
-  <pre><code>from openai import OpenAI
-
-client = OpenAI(
-    api_key="emb_your_token",
-    base_url="${base}/v1",
-)
-
-resp = client.embeddings.create(
-    model="openai/text-embedding-3-small",
-    input=["hello world", "another sentence"],
-)
-vectors = [d.embedding for d in resp.data]</code></pre>
-
-  <p><strong>JavaScript (openai SDK)</strong></p>
-  <pre><code>import OpenAI from "openai";
-
-const client = new OpenAI({
-  apiKey: "emb_your_token",
-  baseURL: "${base}/v1",
-});
-
-const resp = await client.embeddings.create({
-  model: "openai/text-embedding-3-small",
-  input: ["hello world", "another sentence"],
-});
-const vectors = resp.data.map(d => d.embedding);</code></pre>
-
-  <h3>Admin API</h3>
-  <p>All admin endpoints require <span class="inline-code">Authorization: Bearer &lt;ADMIN_KEY&gt;</span>.</p>
-
-  <div class="endpoint">
-    <div><span class="method get">GET</span><span class="path">/admin/stats</span></div>
-    <div class="desc">Global usage stats and cache summary</div>
-  </div>
-  <div class="endpoint">
-    <div><span class="method get">GET</span><span class="path">/admin/tokens</span></div>
-    <div class="desc">List all tokens with per-token stats</div>
-  </div>
-  <div class="endpoint">
-    <div><span class="method post">POST</span><span class="path">/admin/tokens</span></div>
-    <div class="desc">Create a token — body: <span class="inline-code">{"name":"…","budget_usd":5.00}</span> (budget optional)</div>
-  </div>
-  <div class="endpoint">
-    <div><span class="method get">GET</span><span class="path">/admin/tokens/:id</span></div>
-    <div class="desc">Token detail with per-model breakdown</div>
-  </div>
-  <div class="endpoint">
-    <div><span class="method patch">PATCH</span><span class="path">/admin/tokens/:id</span></div>
-    <div class="desc">Update token — any of <span class="inline-code">name</span>, <span class="inline-code">enabled</span>, <span class="inline-code">budget_usd</span> (null = unlimited). 409 for managed keys.</div>
-  </div>
-  <div class="endpoint">
-    <div><span class="method del">DELETE</span><span class="path">/admin/tokens/:id</span></div>
-    <div class="desc">Delete token and all its request history. 409 for managed keys.</div>
-  </div>
-  <div class="endpoint">
-    <div><span class="method get">GET</span><span class="path">/admin/cache</span></div>
-    <div class="desc">Cache stats by model</div>
-  </div>
-  <div class="endpoint">
-    <div><span class="method del">DELETE</span><span class="path">/admin/cache</span></div>
-    <div class="desc">Purge all cached embeddings, or one model's with <span class="inline-code">?model=&lt;id&gt;</span></div>
-  </div>
-  <div class="endpoint">
-    <div><span class="method post">POST</span><span class="path">/admin/cache/delete</span></div>
-    <div class="desc">Delete the entries listed in <span class="inline-code">{"keys":[…]}</span></div>
-  </div>
-</div>`;
-}
-
-// --- Modals ---
-
-function openCreate() {
-  document.getElementById('new-name').value = '';
-  document.getElementById('new-budget').value = '';
-  document.getElementById('modal-create').classList.remove('hidden');
-  setTimeout(() => document.getElementById('new-name').focus(), 50);
-}
-function closeCreate() { document.getElementById('modal-create').classList.add('hidden'); }
-
-async function submitCreate() {
-  const name = document.getElementById('new-name').value.trim();
-  if (!name) { alert('Name is required'); return; }
-  const budgetStr = document.getElementById('new-budget').value.trim();
-  const body = { name, ...(budgetStr ? { budget_usd: parseFloat(budgetStr) } : {}) };
-  try {
-    const res = await api('POST', '/tokens', body);
-    closeCreate();
-    document.getElementById('reveal-key').textContent = res.key;
-    document.getElementById('modal-reveal').classList.remove('hidden');
-  } catch(e) { alert('Error: ' + e.message); }
-}
-
-function closeReveal() {
-  document.getElementById('modal-reveal').classList.add('hidden');
-  loadPage();
-}
-
-async function deleteToken(id, name) {
-  if (!confirm(`Delete token "${name}"? This cannot be undone.`)) return;
-  await api('DELETE', `/tokens/${id}`);
-  // Navigate back to tokens list if on the detail page
-  if (location.hash.startsWith('#tokens/')) {
-    location.hash = 'tokens';
-  } else {
-    loadPage();
+function drawCharts() {
+  for (const [id, days] of charts) {
+    const box = document.getElementById(id);
+    if (box) drawChart(box, days); else charts.delete(id);
   }
 }
 
-async function toggleToken(id, enabled) {
-  await api('PATCH', `/tokens/${id}`, { enabled });
-  loadPage();
-}
+function drawChart(box, days) {
+  const plot = box.querySelector('.plot');
+  const W = Math.max(260, plot.clientWidth), H = plot.clientHeight || 200;
+  const padL = 44, padR = 4, padT = 8, padB = 24, gap = 2;
+  const max = niceMax(Math.max(...days.map(d => d.hits + d.fetched)));
+  const innerH = H - padT - padB;
+  const slot = (W - padL - padR) / days.length;
+  const bw = Math.max(2, Math.min(22, slot - Math.max(2, slot * 0.28)));
+  const y = v => padT + innerH * (1 - v / max);
+  const base = padT + innerH;
 
-async function purgeCache() {
-  if (!confirm('Delete all cached embeddings? They will be re-fetched from OpenRouter on next use.')) return;
-  await api('DELETE', '/cache');
-  loadPage();
-}
-
-// --- Edit modal ---
-function openEdit(id, name, budget) {
-  document.getElementById('edit-id').value = id;
-  document.getElementById('edit-name').value = name;
-  document.getElementById('edit-budget').value = budget != null ? budget : '';
-  document.getElementById('modal-edit').classList.remove('hidden');
-  setTimeout(() => document.getElementById('edit-name').focus(), 50);
-}
-function closeEdit() { document.getElementById('modal-edit').classList.add('hidden'); }
-
-async function submitEdit() {
-  const id = document.getElementById('edit-id').value;
-  const name = document.getElementById('edit-name').value.trim();
-  if (!name) { alert('Name is required'); return; }
-  const budgetStr = document.getElementById('edit-budget').value.trim();
-  const body = {
-    name,
-    budget_usd: budgetStr ? parseFloat(budgetStr) : null,
+  // A bar rounded only at its data end, square on the baseline.
+  const topRounded = (x, top, w, h) => {
+    const r = Math.min(3, h, w / 2);
+    return `M${x},${top + h}V${top + r}Q${x},${top} ${x + r},${top}H${x + w - r}Q${x + w},${top} ${x + w},${top + r}V${top + h}Z`;
   };
-  try {
-    await api('PATCH', `/tokens/${id}`, body);
-    closeEdit();
-    loadPage();
-  } catch(e) { alert('Error: ' + e.message); }
+
+  let s = '';
+  for (const t of [0, 0.5, 1]) {
+    const v = max * t, yy = Math.round(y(v)) + 0.5;
+    s += `<line class="${t === 0 ? 'base' : 'grid'}" x1="${padL}" x2="${W - padR}" y1="${yy}" y2="${yy}"/>`;
+    s += `<text x="${padL - 8}" y="${yy + 4}" text-anchor="end">${num(v)}</text>`;
+  }
+  days.forEach((d, i) => {
+    const x = padL + i * slot + (slot - bw) / 2;
+    const fH = d.fetched > 0 ? Math.max(1, base - y(d.fetched)) : 0;
+    const hH = d.hits > 0 ? Math.max(1, base - y(d.hits)) : 0;
+    if (fH && hH) {
+      // Fetched sits on the baseline; hits stack above it, separated by a surface gap.
+      s += `<rect class="fetched" x="${x}" y="${base - fH}" width="${bw}" height="${fH}"/>`;
+      const h = Math.max(1, hH - gap);
+      s += `<path class="hit" d="${topRounded(x, base - fH - gap - h, bw, h)}"/>`;
+    } else if (hH) {
+      s += `<path class="hit" d="${topRounded(x, base - hH, bw, hH)}"/>`;
+    } else if (fH) {
+      s += `<path class="fetched" d="${topRounded(x, base - fH, bw, fH)}"/>`;
+    }
+  });
+  for (const i of [0, 14, 29]) {
+    const anchor = i === 0 ? 'start' : i === 29 ? 'end' : 'middle';
+    const ax = i === 0 ? padL + (slot - bw) / 2 : i === 29 ? padL + i * slot + (slot + bw) / 2 : padL + i * slot + slot / 2;
+    s += `<text x="${ax}" y="${H - 6}" text-anchor="${anchor}">${i === 29 ? 'Today' : dayLabel(days[i].date)}</text>`;
+  }
+  s += `<rect class="sel" x="0" y="${padT}" width="${slot}" height="${innerH}" visibility="hidden"/>`;
+  plot.innerHTML = `<svg width="${W}" height="${H}" viewBox="0 0 ${W} ${H}" aria-hidden="true">${s}</svg>`;
+
+  const tip = box.querySelector('.tip');
+  const sel = plot.querySelector('.sel');
+  const hide = () => { tip.hidden = true; sel.setAttribute('visibility', 'hidden'); delete plot.dataset.index; };
+  const show = i => {
+    if (!(i >= 0 && i < days.length)) return hide();
+    plot.dataset.index = i;
+    const d = days[i];
+    sel.setAttribute('x', padL + i * slot);
+    sel.setAttribute('visibility', 'visible');
+    tip.innerHTML = `<b>${dayLabel(d.date)}</b><br>` + (d.inputs
+      ? `${num(d.hits)} from the cache (${pct(d.hits, d.inputs)})<br>${num(d.fetched)} fetched, ${usd(d.cost)}`
+      : 'No traffic');
+    tip.hidden = false;
+    const cx = plot.offsetLeft + padL + i * slot + slot / 2;
+    const tw = tip.offsetWidth;
+    tip.style.left = Math.min(Math.max(8, cx - tw / 2), box.clientWidth - tw - 8) + 'px';
+    tip.style.top = Math.max(4, plot.offsetTop - tip.offsetHeight + 8) + 'px';
+  };
+  plot.onpointermove = e => show(Math.floor((e.clientX - plot.getBoundingClientRect().left - padL) / slot));
+  plot.onpointerleave = hide;
+  plot.onblur = hide;
+  plot.onkeydown = e => {
+    const has = plot.dataset.index !== undefined, cur = has ? +plot.dataset.index : days.length - 1;
+    if (e.key === 'ArrowLeft') { show(has ? Math.max(0, cur - 1) : cur); e.preventDefault(); }
+    else if (e.key === 'ArrowRight') { show(has ? Math.min(days.length - 1, cur + 1) : cur); e.preventDefault(); }
+    else if (e.key === 'Escape') hide();
+  };
 }
 
-// Keyboard shortcut: Escape closes modals
-document.addEventListener('keydown', e => {
-  if (e.key === 'Escape') { closeCreate(); closeReveal(); closeEdit(); }
+let resizeTimer;
+window.addEventListener('resize', () => { clearTimeout(resizeTimer); resizeTimer = setTimeout(drawCharts, 120); });
+
+// ─── Shared pieces ─────────────────────────────────────────────────────────
+
+function spent(amount, budget) {
+  if (budget == null) return `${usd(amount)} <span class="quiet small">(no limit)</span>`;
+  const frac = budget > 0 ? amount / budget : 1;
+  const cls = frac >= 1 ? 'over' : frac >= 0.8 ? 'near' : '';
+  const label = frac >= 1 ? `Budget used up: ${usd(amount)} of ${usd(budget)}` : `${usd(amount)} of ${usd(budget)}`;
+  return `<div class="meter ${cls}">
+    <span class="label">${label}</span>
+    <div class="track" role="meter" aria-valuemin="0" aria-valuemax="${budget}" aria-valuenow="${Math.min(amount, budget)}" aria-label="Budget used">
+      <div class="fill" style="width:${Math.min(100, frac * 100).toFixed(1)}%"></div>
+    </div></div>`;
+}
+
+function keyTags(t) {
+  return (t.enabled ? '' : '<span class="tag off">Disabled</span>')
+    + (t.managed ? '<span class="tag" title="Declared in MANAGED_KEYS_FILE. Change it there and restart the server.">Managed in file</span>' : '');
+}
+
+function keyActions(t, small) {
+  if (t.managed) return small ? '<span class="quiet small">Read-only</span>' : '';
+  const sm = small ? 'small' : '';
+  return `<button class="${sm}" data-action="edit-key" data-id="${t.id}">Edit</button>`
+    + `<button class="${sm}" data-action="toggle-key" data-id="${t.id}" data-enable="${t.enabled ? 0 : 1}">${t.enabled ? 'Disable' : 'Enable'}</button>`
+    + `<button class="${sm} danger" data-action="delete-key" data-id="${t.id}">Delete</button>`;
+}
+
+function modelTable(models, { withRequests = false } = {}) {
+  if (!models.length) return '<div class="panel empty">No requests yet</div>';
+  return `<div class="panel table-wrap"><table>
+    <thead><tr><th>Model</th>${withRequests ? '<th class="num">Requests</th>' : ''}<th class="num">Inputs</th><th class="num">From the cache</th><th class="num">Fetched</th><th class="num">Cost</th></tr></thead>
+    <tbody>${models.map(m => `<tr>
+      <td><span class="id">${esc(m.model)}</span></td>
+      ${withRequests ? `<td class="num">${num(m.requests)}</td>` : ''}
+      <td class="num">${num(m.total_inputs)}</td>
+      <td class="num">${pct(m.cache_hits, m.total_inputs)}</td>
+      <td class="num">${num(m.upstream_count)}</td>
+      <td class="num">${usd(m.cost_usd)}</td></tr>`).join('')}</tbody>
+  </table></div>`;
+}
+
+function sumDays(daily) {
+  return last30(daily).reduce((a, d) => ({ inputs: a.inputs + d.inputs, hits: a.hits + d.hits, fetched: a.fetched + d.fetched, cost: a.cost + d.cost }),
+    { inputs: 0, hits: 0, fetched: 0, cost: 0 });
+}
+
+function renderHealth(stats) {
+  const parts = [stats.upstream_configured
+    ? '<span><span class="dot ok"></span>OpenRouter key set</span>'
+    : '<span title="Set OPENROUTER_API_KEY to embed text that isn\'t cached yet"><span class="dot bad"></span>No OpenRouter key</span>'];
+  const r = stats.runners ?? [];
+  if (r.length) {
+    const up = r.filter(x => x.healthy).length;
+    parts.push(`<span title="${esc(r.map(x => `${x.url}: ${x.healthy ? 'up' : 'down'}`).join('\n'))}"><span class="dot ${up === r.length ? 'ok' : 'bad'}"></span>${up} of ${r.length} immich ${r.length === 1 ? 'runner' : 'runners'} up</span>`);
+  }
+  document.getElementById('health').innerHTML = parts.join('');
+}
+
+// ─── Pages ─────────────────────────────────────────────────────────────────
+
+const known = { tokens: [] }; // keys on the current page, for the action handlers
+
+const pages = {
+  async overview() {
+    const [stats, tokens] = await Promise.all([api('GET', '/stats'), api('GET', '/tokens')]);
+    renderHealth(stats);
+    known.tokens = tokens;
+    const g = stats.global, c = stats.cache;
+    const m = sumDays(g.daily);
+    const lede = m.inputs
+      ? `In the last 30 days the cache answered <strong>${pct(m.hits, m.inputs)}</strong> of ${num(m.inputs)} inputs. Fetching the other ${num(m.fetched)} from OpenRouter cost <strong>${usd(m.cost)}</strong>.`
+      : g.total_inputs
+        ? 'No requests in the last 30 days.'
+        : 'No requests yet. Create a key and point a client at this server to start caching.';
+    const spenders = tokens.filter(t => t.total_inputs > 0)
+      .sort((a, b) => b.total_cost_usd - a.total_cost_usd || b.total_inputs - a.total_inputs).slice(0, 6);
+    return `
+      <h1 class="sr-only">Overview</h1>
+      <p class="lede">${lede}</p>
+      <p class="lede-sub">${g.total_inputs
+        ? `All time: ${num(g.total_inputs)} inputs, ${pct(g.cache_hits, g.total_inputs)} from the cache, ${usd(g.total_cost_usd)} spent. ${num(c.total_entries)} vectors stored.`
+        : '<a href="#/keys">Create a key</a>, then see <a href="#/api">how to call the API</a>.'}</p>
+      ${chartBlock(g.daily, 'Inputs per day')}
+      <div class="grid-2">
+        <section>
+          <h2>Models</h2>
+          ${modelTable(g.by_model)}
+        </section>
+        <section>
+          <h2>Keys by spend</h2>
+          ${spenders.length ? `<div class="panel table-wrap"><table>
+            <thead><tr><th>Key</th><th>Spent</th></tr></thead>
+            <tbody>${spenders.map(t => `<tr>
+              <td><a class="name" href="#/keys/${t.id}">${esc(t.name)}</a>${keyTags(t)}<div class="quiet small">${num(t.total_inputs)} inputs, ${pct(t.cache_hits, t.total_inputs)} from the cache</div></td>
+              <td>${spent(t.total_cost_usd, t.budget_usd)}</td>
+            </tr>`).join('')}</tbody></table></div>`
+          : '<div class="panel empty">No key has been used yet. <a href="#/keys">Manage keys</a></div>'}
+        </section>
+      </div>`;
+  },
+
+  async keys() {
+    const tokens = await api('GET', '/tokens');
+    known.tokens = tokens;
+    return `
+      <div class="page-head">
+        <h1>Keys</h1>
+        <div class="actions"><button class="primary" data-action="new-key">New key</button></div>
+      </div>
+      ${tokens.length ? `<div class="panel table-wrap"><table>
+        <thead><tr><th>Name</th><th>Prefix</th><th class="num">Inputs</th><th class="num">From the cache</th><th>Spent</th><th>Last used</th><th><span class="sr-only">Actions</span></th></tr></thead>
+        <tbody>${tokens.map(t => `<tr>
+          <td><a class="name" href="#/keys/${t.id}">${esc(t.name)}</a>${keyTags(t)}</td>
+          <td><span class="id">${esc(t.key_prefix)}</span></td>
+          <td class="num">${num(t.total_inputs)}</td>
+          <td class="num">${pct(t.cache_hits, t.total_inputs)}</td>
+          <td>${spent(t.total_cost_usd, t.budget_usd)}</td>
+          <td class="quiet" title="${esc(t.last_request ?? '')}">${ago(t.last_request)}</td>
+          <td class="actions">${keyActions(t, true)}</td>
+        </tr>`).join('')}</tbody></table></div>`
+      : `<div class="panel empty"><p>No keys yet. Give each client its own key to see and limit what it spends.</p><button class="primary" data-action="new-key">Create the first key</button></div>`}`;
+  },
+
+  async key(id) {
+    let t;
+    try {
+      t = await api('GET', '/tokens/' + id);
+    } catch (e) {
+      if (!/not found/i.test(e.message)) throw e;
+      return `<p class="crumb"><a href="#/keys">Keys</a></p><h1>Key not found</h1><p class="quiet">It may have been deleted.</p>`;
+    }
+    known.tokens = [t];
+    const s = t.stats;
+    return `
+      <p class="crumb"><a href="#/keys">Keys</a></p>
+      <div class="page-head">
+        <h1>${esc(t.name)}</h1>${keyTags(t)}
+        <div class="actions">${keyActions(t, false)}</div>
+      </div>
+      ${t.managed ? '<p class="quiet">This key is declared in <code>MANAGED_KEYS_FILE</code>. Change it there and restart the server.</p>' : ''}
+      <dl class="facts">
+        <div><dt>Prefix</dt><dd><span class="id">${esc(t.key_prefix)}</span></dd></div>
+        <div><dt>Created</dt><dd>${dateLabel(t.created_at)}</dd></div>
+        <div><dt>First used</dt><dd>${dateLabel(s.first_request)}</dd></div>
+        <div><dt>Last used</dt><dd title="${esc(s.last_request ?? '')}">${ago(s.last_request)}</dd></div>
+        <div><dt>Inputs</dt><dd>${num(s.total_inputs)} in ${num(s.total_requests)} requests</dd></div>
+        <div><dt>From the cache</dt><dd>${pct(s.cache_hits, s.total_inputs)}</dd></div>
+        <div><dt>Spent</dt><dd>${spent(s.total_cost_usd, t.budget_usd)}</dd></div>
+      </dl>
+      ${chartBlock(t.daily ?? [], 'Inputs per day with this key')}
+      <section>
+        <h2>Models</h2>
+        ${modelTable(t.by_model, { withRequests: true })}
+      </section>`;
+  },
+
+  async cache() {
+    const [c, stats] = await Promise.all([api('GET', '/cache'), api('GET', '/stats')]);
+    renderHealth(stats);
+    return `
+      <div class="page-head"><h1>Cache</h1></div>
+      <p class="lede">${c.total_entries
+        ? `<strong>${num(c.total_entries)}</strong> vectors stored for ${c.by_model.length} ${c.by_model.length === 1 ? 'model' : 'models'}, served <strong>${num(c.total_hits)}</strong> times without calling upstream.`
+        : 'The cache is empty. A vector is stored the first time any key requests it.'}</p>
+      <p class="lede-sub">The cache is shared by all keys: once one key has paid for a vector, every key gets it free.</p>
+      ${c.by_model.length ? `<div class="panel table-wrap"><table>
+        <thead><tr><th>Model</th><th class="num">Vectors</th><th class="num">Tokens embedded</th><th class="num">Times served</th><th class="num">Served per vector</th><th><span class="sr-only">Actions</span></th></tr></thead>
+        <tbody>${c.by_model.map(m => `<tr>
+          <td><span class="id">${esc(m.model)}</span></td>
+          <td class="num">${num(m.entries)}</td>
+          <td class="num">${num(m.tokens)}</td>
+          <td class="num">${num(m.hits)}</td>
+          <td class="num">${m.entries ? (m.hits / m.entries).toFixed(1) : '—'}</td>
+          <td class="actions"><button class="small danger" data-action="delete-model" data-model="${esc(m.model)}">Delete</button></td>
+        </tr>`).join('')}</tbody></table></div>` : ''}
+      ${c.total_entries ? `<div class="zone">
+        <p><strong>Delete every cached vector.</strong> <span class="quiet">Clients keep working, but each input is fetched and paid for again the next time it's requested.</span></p>
+        <button class="danger" data-action="delete-all">Delete all vectors</button>
+      </div>` : ''}`;
+  },
+
+  async api() {
+    const base = location.origin;
+    return `
+      <div class="prose">
+        <div class="page-head"><h1>Using the API</h1></div>
+        <p>This server speaks the OpenAI embeddings API. Point any OpenAI-compatible client at this base URL and use a key from the <a href="#/keys">Keys</a> page.</p>
+        <div class="copyline"><code id="base-url">${esc(base)}/v1</code><button class="small" data-action="copy" data-target="base-url">Copy</button></div>
+        <h2>Create embeddings</h2>
+        <pre><code>curl ${esc(base)}/v1/embeddings \\
+  -H "Authorization: Bearer emb_your_key" \\
+  -H "Content-Type: application/json" \\
+  -d '{"model": "openai/text-embedding-3-small", "input": ["first text", "second text"]}'</code></pre>
+        <p>Inputs that are already cached are answered without calling OpenRouter, and only fetched inputs count against a key's budget. Send up to 2,048 inputs per request; <code>"encoding_format": "base64"</code> makes responses about four times smaller.</p>
+        <h2>Check the cache before sending text</h2>
+        <p>A cache key is the hex SHA-256 of the model ID, a zero byte and the text. Send up to 10,000 keys to <code>POST /v1/cache/check</code> to learn which are cached, fetch those vectors with <code>POST /v1/cache/lookup</code>, and embed only the rest.</p>
+        <h2>Image and text CLIP for immich</h2>
+        <p>Set immich's machine learning URL to <code>${esc(base)}/ml</code>. Requests go to the configured runners, and CLIP results are cached.</p>
+        <h2>Full reference</h2>
+        <p>The <a href="/docs.md">API reference</a> covers every endpoint, field and error. The <a href="/openapi.json">OpenAPI spec</a> is for generating clients.</p>
+      </div>`;
+  },
+};
+
+// ─── Router and refresh ────────────────────────────────────────────────────
+
+let navSeq = 0;
+let refreshTimer = null;
+let lastUpdated = 0;
+
+function route() {
+  const h = location.hash.replace(/^#\/?/, '');
+  const m = h.match(/^keys\/(\d+)$/);
+  if (m) return { name: 'key', nav: 'keys', arg: +m[1], live: true };
+  if (h === 'keys') return { name: 'keys', nav: 'keys', live: true };
+  if (h === 'cache') return { name: 'cache', nav: 'cache', live: true };
+  if (h === 'api') return { name: 'api', nav: 'api', live: false };
+  return { name: 'overview', nav: 'overview', live: true };
+}
+
+const titles = { overview: 'Overview', keys: 'Keys', key: 'Key', cache: 'Cache', api: 'Using the API' };
+
+/**
+ * Show the current route. A quiet render (refresh, or after an action) keeps
+ * the old content on screen until the new data arrives, so nothing flickers.
+ */
+async function render({ quiet = false } = {}) {
+  const r = route();
+  const seq = ++navSeq;
+  const main = document.getElementById('main');
+  document.querySelectorAll('.nav a').forEach(a => {
+    if (a.dataset.route === r.nav) a.setAttribute('aria-current', 'page'); else a.removeAttribute('aria-current');
+  });
+  document.title = `${titles[r.name]} – Embedding proxy`;
+
+  let slow;
+  if (!quiet) {
+    main.innerHTML = '';
+    slow = setTimeout(() => { if (seq === navSeq) main.innerHTML = '<p class="quiet">Loading…</p>'; }, 300);
+  }
+  const open = new Set([...main.querySelectorAll('details[data-keep][open]')].map(d => d.dataset.keep));
+  try {
+    const html = await pages[r.name](r.arg);
+    if (seq !== navSeq) return;
+    const scroll = window.scrollY;
+    main.innerHTML = html + (r.live ? '<p class="updated" id="updated"></p>' : '');
+    main.querySelectorAll('details[data-keep]').forEach(d => { if (open.has(d.dataset.keep)) d.open = true; });
+    drawCharts();
+    if (quiet) window.scrollTo(0, scroll);
+    lastUpdated = Date.now();
+    stampUpdated();
+  } catch (e) {
+    if (e instanceof Unauthorized) return signedOut();
+    if (seq !== navSeq) return;
+    if (quiet && main.childElementCount) return stampUpdated(e.message);
+    main.innerHTML = `<h1>${titles[r.name]}</h1><p class="error-text">Couldn't load this page: ${esc(e.message)}</p><button data-action="retry">Try again</button>`;
+  } finally {
+    clearTimeout(slow);
+  }
+  if (!quiet && seq === navSeq && !['overview', 'cache'].includes(r.name)) {
+    api('GET', '/stats').then(renderHealth).catch(() => {});
+  }
+}
+
+function stampUpdated(error) {
+  const el = document.getElementById('updated');
+  if (!el || !lastUpdated) return;
+  const t = new Date(lastUpdated).toLocaleTimeString();
+  el.textContent = error
+    ? `Couldn't refresh (${error}). Showing data from ${t}.`
+    : `Updated at ${t}. Refreshes every 15 seconds while this tab is open.`;
+  el.classList.toggle('error-text', !!error);
+}
+
+function startRefresh() {
+  stopRefresh();
+  refreshTimer = setInterval(() => {
+    if (document.visibilityState !== 'visible' || document.querySelector('dialog[open]') || !route().live) return;
+    render({ quiet: true });
+  }, 15000);
+}
+function stopRefresh() { clearInterval(refreshTimer); refreshTimer = null; }
+
+document.addEventListener('visibilitychange', () => {
+  if (document.visibilityState === 'visible' && refreshTimer && route().live && Date.now() - lastUpdated > 15000) render({ quiet: true });
+});
+window.addEventListener('hashchange', () => { render(); window.scrollTo(0, 0); });
+
+// ─── Actions ───────────────────────────────────────────────────────────────
+
+function toast(message, bad = false) {
+  const el = document.getElementById('toast');
+  el.textContent = message;
+  el.className = 'toast' + (bad ? ' bad' : '');
+  el.hidden = false;
+  clearTimeout(toast.timer);
+  toast.timer = setTimeout(() => { el.hidden = true; }, bad ? 6000 : 3000);
+}
+
+function confirmDialog({ title, body, ok }) {
+  const d = document.getElementById('confirm-dialog');
+  document.getElementById('confirm-title').textContent = title;
+  document.getElementById('confirm-body').textContent = body;
+  document.getElementById('confirm-ok').textContent = ok;
+  d.returnValue = '';
+  d.showModal();
+  return new Promise(resolve => d.addEventListener('close', () => resolve(d.returnValue === 'ok'), { once: true }));
+}
+
+let editingId = null;
+function openKeyDialog(t) {
+  editingId = t ? t.id : null;
+  document.getElementById('key-dialog-title').textContent = t ? `Edit ${t.name}` : 'New key';
+  document.getElementById('key-submit').textContent = t ? 'Save changes' : 'Create key';
+  document.getElementById('key-name').value = t ? t.name : '';
+  document.getElementById('key-budget').value = t && t.budget_usd != null ? t.budget_usd : '';
+  document.getElementById('key-error').hidden = true;
+  document.getElementById('key-dialog').showModal();
+}
+
+document.getElementById('key-form').addEventListener('submit', async e => {
+  e.preventDefault();
+  const name = document.getElementById('key-name').value.trim();
+  const budgetText = document.getElementById('key-budget').value.trim();
+  const budget = budgetText === '' ? null : Number(budgetText);
+  const err = document.getElementById('key-error');
+  if (!name) { err.textContent = 'Give the key a name.'; err.hidden = false; return; }
+  if (budget != null && !(budget >= 0)) { err.textContent = 'Enter a budget of $0 or more, or leave it empty for no limit.'; err.hidden = false; return; }
+  const submit = document.getElementById('key-submit');
+  submit.disabled = true;
+  try {
+    if (editingId == null) {
+      const res = await api('POST', '/tokens', budget == null ? { name } : { name, budget_usd: budget });
+      document.getElementById('key-dialog').close();
+      document.getElementById('reveal-key').textContent = res.key;
+      document.getElementById('reveal-dialog').showModal();
+    } else {
+      await api('PATCH', '/tokens/' + editingId, { name, budget_usd: budget });
+      document.getElementById('key-dialog').close();
+      toast('Changes saved');
+      render({ quiet: true });
+    }
+  } catch (ex) {
+    if (ex instanceof Unauthorized) { document.getElementById('key-dialog').close(); return signedOut(); }
+    err.textContent = ex.message;
+    err.hidden = false;
+  } finally {
+    submit.disabled = false;
+  }
 });
 
-loadPage();
+document.getElementById('reveal-dialog').addEventListener('close', () => {
+  document.getElementById('reveal-key').textContent = '';
+  if (route().name === 'keys') render({ quiet: true }); else location.hash = '#/keys';
+});
+document.getElementById('reveal-copy').addEventListener('click', async e => {
+  if (await copyText(document.getElementById('reveal-key').textContent)) flash(e.target, 'Copied');
+});
+
+async function copyText(text) {
+  try { await navigator.clipboard.writeText(text); return true; }
+  catch { toast("Couldn't copy. Select the text and copy it yourself.", true); return false; }
+}
+function flash(button, text) {
+  const before = button.textContent;
+  button.textContent = text;
+  setTimeout(() => { button.textContent = before; }, 2000);
+}
+
+document.addEventListener('click', async e => {
+  const closer = e.target.closest('[data-close]');
+  if (closer) { closer.closest('dialog').close(); return; }
+  const b = e.target.closest('[data-action]');
+  if (!b) return;
+  const id = b.dataset.id ? +b.dataset.id : null;
+  const key = id != null ? known.tokens.find(t => t.id === id) : null;
+  try {
+    switch (b.dataset.action) {
+      case 'new-key': openKeyDialog(null); break;
+      case 'edit-key': openKeyDialog(key); break;
+      case 'toggle-key': {
+        const enable = b.dataset.enable === '1';
+        if (!enable && !await confirmDialog({
+          title: `Disable ${key.name}?`,
+          body: 'Requests with this key are refused until you enable it again. Its history is kept.',
+          ok: 'Disable key',
+        })) return;
+        await api('PATCH', '/tokens/' + id, { enabled: enable });
+        toast(enable ? 'Key enabled' : 'Key disabled');
+        render({ quiet: true });
+        break;
+      }
+      case 'delete-key': {
+        if (!await confirmDialog({
+          title: `Delete ${key.name}?`,
+          body: 'Clients using this key stop working and its usage history is deleted. Cached vectors stay. This can\'t be undone.',
+          ok: 'Delete key',
+        })) return;
+        await api('DELETE', '/tokens/' + id);
+        toast('Key deleted');
+        if (route().name === 'key') location.hash = '#/keys'; else render({ quiet: true });
+        break;
+      }
+      case 'delete-model': {
+        const model = b.dataset.model;
+        if (!await confirmDialog({
+          title: `Delete cached vectors for ${model}?`,
+          body: 'Every vector stored for this model is deleted, and fetched and paid for again the next time it\'s requested.',
+          ok: 'Delete vectors',
+        })) return;
+        const res = await api('DELETE', '/cache?model=' + encodeURIComponent(model));
+        toast(`Deleted ${num(res.deleted)} vectors`);
+        render({ quiet: true });
+        break;
+      }
+      case 'delete-all': {
+        if (!await confirmDialog({
+          title: 'Delete all cached vectors?',
+          body: 'Every stored vector, for every model, is deleted, and fetched and paid for again the next time it\'s requested.',
+          ok: 'Delete all vectors',
+        })) return;
+        const res = await api('DELETE', '/cache');
+        toast(`Deleted ${num(res.deleted)} vectors`);
+        render({ quiet: true });
+        break;
+      }
+      case 'copy':
+        if (await copyText(document.getElementById(b.dataset.target).textContent)) flash(b, 'Copied');
+        break;
+      case 'retry': render(); break;
+    }
+  } catch (ex) {
+    if (ex instanceof Unauthorized) return signedOut();
+    toast(ex.message, true);
+  }
+});
+
+// ─── Start ─────────────────────────────────────────────────────────────────
+
+function start() {
+  document.getElementById('signin').hidden = true;
+  document.getElementById('app').hidden = false;
+  render();
+  startRefresh();
+}
+
+if (adminKey) start(); else showSignin();
 </script>
 </body>
 </html>
